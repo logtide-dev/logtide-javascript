@@ -182,4 +182,33 @@ describe('OfflineTransport', () => {
     expect(url).toBe('https://api.logtide.dev/api/v1/ingest');
     expect(blob).toBeInstanceOf(Blob);
   });
+
+  it('drains the inner transport pending logs into the beacon on pagehide', async () => {
+    const sendBeaconSpy = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, 'sendBeacon', { value: sendBeaconSpy, configurable: true });
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+
+    // Inner batch transport holding one unsent log (up to a full flush
+    // interval of data sits there when the page dies).
+    const pendingLog = makeLog('still-batched');
+    const drainable = {
+      ...inner,
+      drainPendingLogs: vi.fn().mockReturnValue([pendingLog]),
+    };
+
+    transport = new OfflineTransport({
+      inner: drainable,
+      beaconUrl: 'https://api.logtide.dev/api/v1/ingest',
+      apiKey: 'lp_test',
+    });
+
+    globalThis.dispatchEvent(new Event('pagehide'));
+
+    expect(drainable.drainPendingLogs).toHaveBeenCalled();
+    expect(sendBeaconSpy).toHaveBeenCalledTimes(1);
+    const blob = sendBeaconSpy.mock.calls[0][1] as Blob;
+    const payload = JSON.parse(await blob.text());
+    expect(payload.logs).toHaveLength(1);
+    expect(payload.logs[0].message).toBe('still-batched');
+  });
 });

@@ -71,6 +71,10 @@ class DefaultTransport implements Transport {
     await Promise.all([this.logTransport.flush(), this.spanTransport.flush()]);
   }
 
+  drainPendingLogs(): InternalLogEntry[] {
+    return this.logTransport.drainPendingLogs();
+  }
+
   destroy(): void {
     this.logTransport.destroy();
     this.spanTransport.destroy();

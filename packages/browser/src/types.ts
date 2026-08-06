@@ -24,6 +24,24 @@ export interface BrowserOptions {
 
   /** Enable offline resilience (default: true) */
   offlineResilience?: boolean;
+
+  /**
+   * Trace outgoing fetch calls: a client span per matching request, with the
+   * `traceparent` header injected so the server joins the same trace.
+   * Opt-in — the target's CORS policy must allow a `traceparent` request
+   * header. Default scope: same-origin requests only.
+   */
+  fetchTracing?: boolean | FetchTracingOptions;
+}
+
+export interface FetchTracingOptions {
+  /**
+   * URLs that get a span + traceparent header (string prefix or RegExp).
+   * Replaces the same-origin default — list the APIs you control.
+   */
+  propagationTargets?: (string | RegExp)[];
+  /** URL patterns never traced (the LogTide API is always excluded). */
+  denyUrls?: (string | RegExp)[];
 }
 
 export interface ClickBreadcrumbOptions {

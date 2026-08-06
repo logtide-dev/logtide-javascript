@@ -4,6 +4,7 @@ import { getSessionId } from './session';
 import { WebVitalsIntegration } from './integrations/web-vitals';
 import { ClickBreadcrumbIntegration } from './integrations/click-breadcrumbs';
 import { NetworkBreadcrumbIntegration } from './integrations/network-breadcrumbs';
+import { FetchTracingIntegration } from './integrations/fetch-tracing';
 import { OfflineTransport } from './transport/offline-transport';
 import type { BrowserClientOptions } from './types';
 
@@ -31,6 +32,13 @@ export function buildBrowserIntegrations(options: BrowserClientOptions): Integra
       ? browserOpts.clickBreadcrumbs
       : undefined;
     integrations.push(new ClickBreadcrumbIntegration(clickOpts));
+  }
+
+  if (browserOpts.fetchTracing) {
+    const traceOpts = typeof browserOpts.fetchTracing === 'object'
+      ? browserOpts.fetchTracing
+      : {};
+    integrations.push(new FetchTracingIntegration({ ...traceOpts, apiUrl }));
   }
 
   if (browserOpts.networkBreadcrumbs !== false) {

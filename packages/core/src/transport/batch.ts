@@ -80,6 +80,16 @@ export class BatchTransport implements Transport {
     }
   }
 
+  /**
+   * Hand back everything buffered without sending it. Wrappers call this on
+   * page teardown to push the pending batch through sendBeacon — the regular
+   * flush() cannot be awaited there, and one flush interval of logs would
+   * otherwise die with the page.
+   */
+  drainPendingLogs(): InternalLogEntry[] {
+    return this.logBuffer.splice(0);
+  }
+
   async flush(): Promise<void> {
     if (!this.circuitBreaker.canAttempt()) {
       if (this.debug) console.warn('[LogTide] Circuit breaker open, skipping flush');

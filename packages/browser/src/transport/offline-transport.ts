@@ -135,6 +135,14 @@ export class OfflineTransport implements Transport {
   }
 
   private handlePageHide(): void {
+    // The inner batch transport may hold up to one flush interval of logs;
+    // page teardown is the last chance to get them out, so drain them into
+    // the beacon payload. The offline bound does not apply here — sending
+    // beats bounding when the page is about to die.
+    const pending = this.inner.drainPendingLogs?.() ?? [];
+    if (pending.length > 0) {
+      this.logBuffer.push(...pending);
+    }
     // Use sendBeacon for reliable delivery on page unload
     if (this.beaconUrl && this.logBuffer.length > 0) {
       this.sendViaBeacon(this.logBuffer.splice(0));

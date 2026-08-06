@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`@logtide/browser`: `FetchTracingIntegration`** (opt-in via `browser.fetchTracing`) — a client span per matching `fetch` call, with the W3C `traceparent` header injected so server middlewares join the same trace (browser → server end-to-end). Each request starts a fresh trace (session grouping stays on `session_id`). Defaults to same-origin requests only — the injected header must be allowed by the target's CORS — with `propagationTargets` to opt in the cross-origin APIs you control; the LogTide API itself is never traced.
+- **`Transport.drainPendingLogs?()`** (`@logtide/types`, implemented by `BatchTransport` and the default transport) — hands back buffered-but-unsent logs for last-resort delivery paths.
+
+### Fixed
+
+- **Logs no longer die with the page**: on `pagehide`/hidden, `OfflineTransport` now drains the inner batch transport's pending logs into the `sendBeacon` payload. Previously the beacon only carried the offline buffer, so up to one flush interval (default 5s) of logs was lost every time a tab was closed or a mobile WebView was killed in background.
+- **`metadata.sdk.version` no longer lies**: `SDK_VERSION` sat at `0.8.0` for three releases because only the package.json files were bumped. `scripts/version.mjs` now rewrites `packages/core/src/version.ts` on every bump.
+
 ## [0.11.0] - 2026-06-30
 
 Audit of every package's public exports against the documentation, fixing all

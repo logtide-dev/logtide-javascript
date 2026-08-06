@@ -64,6 +64,22 @@ for (const pkgDir of packages) {
   console.log(`  @logtide/${pkgDir}: ${oldVersion} -> ${version}`);
 }
 
+// Keep the SDK identity constant in sync: it is stamped on every log entry
+// (metadata.sdk.version) and it used to drift silently when only the
+// package.json files moved (it sat at 0.8.0 for three releases).
+const versionTsPath = join(packagesDir, 'core', 'src', 'version.ts');
+const versionTs = readFileSync(versionTsPath, 'utf8');
+const updatedVersionTs = versionTs.replace(
+  /export const SDK_VERSION = '[^']*';/,
+  `export const SDK_VERSION = '${version}';`,
+);
+if (updatedVersionTs === versionTs) {
+  console.error('WARNING: SDK_VERSION line not found in packages/core/src/version.ts');
+} else {
+  writeFileSync(versionTsPath, updatedVersionTs);
+  console.log(`  core/src/version.ts: SDK_VERSION -> ${version}`);
+}
+
 console.log(`\nAll packages updated to ${version}`);
 console.log('\nNext steps:');
 console.log(`  git add -A && git commit -m "chore: bump version to ${version}"`);
