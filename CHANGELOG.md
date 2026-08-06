@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`@logtide/browser` no longer requires `react` to be importable.** 0.11.0 exported the React error boundary from the package root, which put a static `import React from 'react'` in the entry module: every non-React consumer (Svelte, Vue, vanilla) failed with *Could not resolve "react"* in bundler dev servers, where the unused export is not tree-shaken. The boundary moved to **`@logtide/browser/react`** — React users must update the import (`@logtide/nextjs/client` keeps re-exporting it and needs no change).
 - **Logs no longer die with the page**: on `pagehide`/hidden, `OfflineTransport` now drains the inner batch transport's pending logs into the `sendBeacon` payload. Previously the beacon only carried the offline buffer, so up to one flush interval (default 5s) of logs was lost every time a tab was closed or a mobile WebView was killed in background.
 - **`metadata.sdk.version` no longer lies**: `SDK_VERSION` sat at `0.8.0` for three releases because only the package.json files were bumped. `scripts/version.mjs` now rewrites `packages/core/src/version.ts` on every bump.
 

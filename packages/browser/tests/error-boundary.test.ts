@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { hub } from '@logtide/core';
-import { LogtideErrorBoundary } from '../src/index';
+import { LogtideErrorBoundary } from '../src/react';
 
 describe('LogtideErrorBoundary', () => {
   afterEach(() => {

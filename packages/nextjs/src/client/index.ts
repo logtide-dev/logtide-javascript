@@ -1,6 +1,6 @@
 import { initLogtide as initBrowserLogtide, type BrowserClientOptions } from '@logtide/browser';
 
-export { LogtideErrorBoundary } from '@logtide/browser';
+export { LogtideErrorBoundary } from '@logtide/browser/react';
 export { trackNavigation } from './navigation';
 
 /**

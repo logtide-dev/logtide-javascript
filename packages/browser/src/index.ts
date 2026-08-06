@@ -6,8 +6,9 @@ export {
   type InitLogtideExtraOptions,
 } from './init';
 
-// React error boundary (requires the optional `react` peer dependency)
-export { LogtideErrorBoundary } from './error-boundary';
+// The React error boundary lives in `@logtide/browser/react`: exporting it
+// from the root pulls a static `import ... from 'react'` into every consumer,
+// and non-React apps cannot even resolve it in dev.
 
 // Session
 export { getSessionId, resetSessionId } from './session';
