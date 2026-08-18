@@ -16,13 +16,23 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
+    },
+    "./next": {
+      "import": {
+        "types": "./dist/next.d.ts",
+        "default": "./dist/next.js"
+      },
+      "require": {
+        "types": "./dist/next.d.cts",
+        "default": "./dist/next.cjs"
+      }
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/patch-next-declarations.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "clean": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\""
@@ -46,13 +56,15 @@
     "@logtide/types": "workspace:*"
   },
   "peerDependencies": {
-    "elysia": ">=1.0.0"
+    "elysia": ">=1.4.0 <2.0.0 || >=2.0.0-beta.4 <3.0.0"
   },
   "devDependencies": {
     "@sinclair/typebox": "^0.34.48",
-    "elysia": "^1.2.0",
+    "elysia": "npm:elysia@latest",
+    "elysia-next": "npm:elysia@next",
+    "exact-mirror": "^1.2.4",
     "file-type": "^22.0.0",
     "tsup": "^8.5.1",
-    "typescript": "^5.5.4"
+    "typescript": "^5.7.0"
   }
 }

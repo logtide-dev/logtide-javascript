@@ -1,0 +1,21 @@
+{
+  "name": "test-app-elysia-v2",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@logtide/elysia": "workspace:*",
+    "@logtide/core": "workspace:*",
+    "elysia": "npm:elysia@next",
+    "exact-mirror": "^1.2.4"
+  },
+  "devDependencies": {
+    "logtide-mock-server": "workspace:*",
+    "vitest": "^3.0.0",
+    "typescript": "^5.7.0"
+  }
+}
