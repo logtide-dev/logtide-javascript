@@ -206,7 +206,13 @@ export function logtide(options: LogtideElysiaOptions) {
       const ctx = spanMap.get(request);
       if (!ctx) return;
 
-      // This must happen before response mapping; afterResponse is too late to mutate headers.
+      set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
+    })
+    .mapResponse(({ request, set }) => {
+      const ctx = spanMap.get(request);
+      if (!ctx) return;
+
+      // Early returns from request hooks skip afterHandle but pass through mapResponse.
       set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
     })
     .error(({ request, error, set }) => {

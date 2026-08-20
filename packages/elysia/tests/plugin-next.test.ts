@@ -69,6 +69,26 @@ describe('@logtide/elysia/next plugin', () => {
     expect(span?.traceId).toBe(traceId);
   });
 
+  it('should trace an early response from a later request hook', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .request(() => status(429, 'rate limited'))
+      .get('/limited', () => 'ok');
+
+    const response = await app.handle(new Request('http://localhost/limited'));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('traceparent')).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
+    );
+    const span = transport.spans.find(s => s.name.includes('/limited'));
+    expect(span?.attributes['http.status_code']).toBe(429);
+  });
+
   it('should capture errors from handlers', async () => {
     const app = new Elysia()
       .use(logtide({
