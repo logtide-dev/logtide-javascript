@@ -8,7 +8,7 @@ overrides:
   tar: '>=7.5.11'
   esbuild: '>=0.25.0'
   webpack: '>=5.104.1'
-  cookie: '>=0.7.0'
+  cookie@<0.7.0: '>=0.7.0'
   minimatch: '>=10.2.3'
   rollup: '>=4.59.0'
   ajv: '>=8.18.0'
@@ -12152,7 +12152,7 @@ snapshots:
       body-parser: 1.20.4
       content-disposition: 0.5.4
       content-type: 1.0.5
-      cookie: 1.1.1
+      cookie: 0.7.2
       cookie-signature: 1.0.7
       debug: 2.6.9
       depd: 2.0.0
