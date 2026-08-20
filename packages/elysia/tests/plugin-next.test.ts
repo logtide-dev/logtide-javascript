@@ -160,14 +160,18 @@ describe('@logtide/elysia/next plugin', () => {
     expect(span?.attributes['http.status_code']).toBe(202);
   });
 
-  it('should not treat ordinary payload status fields as HTTP statuses', async () => {
+  it.each([
+    ['number body', 503],
+    ['string body', 'Unauthorized'],
+    ['prototype-named string body', 'toString'],
+  ])('should not treat a $s as an HTTP status', async (_name, body) => {
     const app = new Elysia()
       .use(logtide({
         dsn: 'https://lp_key@api.logtide.dev/proj',
         service: 'elysia-test',
         transport,
       }))
-      .get('/status-payload', () => ({ status: 503, healthy: true }));
+      .get('/status-payload', () => body);
 
     const response = await app.handle(new Request('http://localhost/status-payload'));
 
@@ -175,6 +179,45 @@ describe('@logtide/elysia/next plugin', () => {
     const span = transport.spans.find(s => s.name.includes('/status-payload'));
     expect(span?.attributes['http.status_code']).toBe(200);
     expect(span?.status).toBe('ok');
+  });
+
+  it.each([
+    ['return', () => status(401, 'unauthorized')],
+    ['throw', () => { throw status(401, 'unauthorized'); }],
+  ])('should not report $s status(401) as an error', async (_mode, handler) => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/controlled-401', handler);
+
+    const response = await app.handle(new Request('http://localhost/controlled-401'));
+
+    expect(response.status).toBe(401);
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find(s => s.name.includes('/controlled-401'));
+    expect(span?.attributes['http.status_code']).toBe(401);
+    expect(span?.status).toBe('ok');
+  });
+
+  it('should report a thrown status(503) as an error', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/controlled-503', () => { throw status(503, 'unavailable'); });
+
+    const response = await app.handle(new Request('http://localhost/controlled-503'));
+
+    expect(response.status).toBe(503);
+    expect(transport.logs.some(log => log.level === 'error')).toBe(true);
+    const span = transport.spans.find(s => s.name.includes('/controlled-503'));
+    expect(span?.attributes['http.status_code']).toBe(503);
+    expect(span?.status).toBe('error');
   });
 
   it('should let set.status override a default Web Response status', async () => {

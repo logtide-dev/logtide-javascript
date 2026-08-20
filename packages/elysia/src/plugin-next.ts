@@ -8,7 +8,7 @@ import {
   parseTraceparent,
   createTraceparent,
 } from '@logtide/core';
-import Elysia, { ElysiaStatus, StatusMap } from 'elysia-next';
+import Elysia, { StatusMap } from 'elysia-next';
 
 export interface LogtideElysiaOptions extends ClientOptions {}
 
@@ -27,18 +27,47 @@ function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
   }));
 }
 
-function statusFrom(value: unknown): number | undefined {
-  if (typeof value === 'number') return value;
+function isHttpStatus(status: unknown): status is number {
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
+}
 
-  if (typeof value === 'string' && value in StatusMap) {
-    return StatusMap[value as keyof typeof StatusMap];
-  }
+function statusFromSet(value: unknown): number | undefined {
+  if (isHttpStatus(value)) return value;
 
-  if (value instanceof Response || value instanceof ElysiaStatus) {
-    return value.status;
+  if (typeof value === 'string' && Object.hasOwn(StatusMap, value)) {
+    const status = StatusMap[value as keyof typeof StatusMap];
+    return isHttpStatus(status) ? status : undefined;
   }
 
   return undefined;
+}
+
+function statusFromResponse(value: unknown): number | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+
+  const candidate = value as {
+    code?: unknown;
+    status?: unknown;
+    headers?: unknown;
+  };
+
+  if (
+    Object.getPrototypeOf(value)?.constructor?.name === 'ElysiaStatus' &&
+    isHttpStatus(candidate.code)
+  ) {
+    return candidate.code;
+  }
+
+  if (isHttpStatus(candidate.status) && candidate.headers instanceof Headers) {
+    return candidate.status;
+  }
+
+  return undefined;
+}
+
+function isExpectedClientStatus(error: unknown): boolean {
+  const status = statusFromResponse(error);
+  return status !== undefined && status >= 400 && status < 500;
 }
 
 /**
@@ -221,14 +250,16 @@ export function logtide(options: LogtideElysiaOptions) {
       if (!client) return;
 
       if (ctx) {
-        ctx.errored = true;
         set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
 
+        if (isExpectedClientStatus(error)) return;
+
+        ctx.errored = true;
         client.captureError(error, {
           'http.url': request.url,
           'http.method': request.method,
         }, ctx.scope);
-      } else {
+      } else if (!isExpectedClientStatus(error)) {
         client.captureError(error, {
           'http.url': request.url,
           'http.method': request.method,
@@ -236,7 +267,7 @@ export function logtide(options: LogtideElysiaOptions) {
       }
     })
     .afterResponse(({ request, responseValue, set }) => {
-      const status = statusFrom(set.status) ?? statusFrom(responseValue) ?? 200;
+      const status = statusFromSet(set.status) ?? statusFromResponse(responseValue) ?? 200;
       finalizeRequest(request, status);
     })
     .as('global');
