@@ -431,4 +431,38 @@ describe('@logtide/elysia/next plugin', () => {
     expect(span).toBeDefined();
     expect(span!.status).toBe('error');
   });
+
+  it('should finish exactly one span when the client aborts', async () => {
+    const controller = new AbortController();
+    let handlerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/abort', async ({ request }) => {
+        handlerStarted();
+        await new Promise<void>((resolve) => {
+          request.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return 'unreachable';
+      });
+
+    const responsePromise = app.handle(new Request('http://localhost/abort', {
+      signal: controller.signal,
+    }));
+    await started;
+    controller.abort();
+    await responsePromise;
+
+    const spans = transport.spans.filter((span) => span.name.includes('/abort'));
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status).toBe('error');
+    expect(spans[0].attributes['http.request.aborted']).toBe(true);
+  });
 });

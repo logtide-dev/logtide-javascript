@@ -65,14 +65,57 @@ export function logtide(options: LogtideElysiaOptions) {
     ],
   });
 
-  const spanMap = new WeakMap<Request, {
+  type ActiveSpan = {
     spanId: string;
     scope: Scope;
     traceId: string;
     startTime: number;
     finalized: boolean;
     errored: boolean;
-  }>();
+    abortHandler?: () => void;
+  };
+
+  const spanMap = new WeakMap<Request, ActiveSpan>();
+
+  function finalizeRequest(request: Request, status: number, aborted = false) {
+    const ctx = spanMap.get(request);
+    if (!ctx || ctx.finalized) return;
+
+    ctx.finalized = true;
+    if (ctx.abortHandler) {
+      request.signal.removeEventListener('abort', ctx.abortHandler);
+    }
+
+    const client = hub.getClient();
+    if (!client) return;
+
+    const { scope, spanId, startTime } = ctx;
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const method = request.method;
+    const durationMs = Date.now() - startTime;
+
+    scope.addBreadcrumb({
+      type: 'http',
+      category: 'response',
+      message: `${status} ${method} ${pathname}`,
+      level: aborted || ctx.errored || status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      timestamp: Date.now(),
+      data: { status, duration_ms: durationMs, ...(aborted ? { aborted: true } : {}) },
+    });
+
+    const events: SpanEvent[] = breadcrumbsToEvents(scope);
+    const spanStatus = aborted || ctx.errored || status >= 500 ? 'error' : 'ok';
+
+    client.finishSpan(spanId, spanStatus, {
+      extraAttributes: {
+        'http.status_code': status,
+        'duration_ms': durationMs,
+        ...(aborted ? { 'http.request.aborted': true } : {}),
+      },
+      events,
+    });
+  }
 
   return new Elysia({ name: '@logtide/elysia/next' })
     .request(({ request }) => {
@@ -145,14 +188,19 @@ export function logtide(options: LogtideElysiaOptions) {
         },
       });
 
-      spanMap.set(request, {
+      const ctx: ActiveSpan = {
         spanId: span.spanId,
         scope,
         traceId,
         startTime,
         finalized: false,
         errored: false,
-      });
+      };
+      ctx.abortHandler = () => finalizeRequest(request, 499, true);
+
+      spanMap.set(request, ctx);
+      request.signal.addEventListener('abort', ctx.abortHandler, { once: true });
+      if (request.signal.aborted) ctx.abortHandler();
     })
     .afterHandle(({ request, set }) => {
       const ctx = spanMap.get(request);
@@ -182,37 +230,8 @@ export function logtide(options: LogtideElysiaOptions) {
       }
     })
     .afterResponse(({ request, responseValue, set }) => {
-      const client = hub.getClient();
-      const ctx = spanMap.get(request);
-      if (!client || !ctx || ctx.finalized) return;
-
       const status = statusFrom(set.status) ?? statusFrom(responseValue) ?? 200;
-      const { scope, spanId, startTime } = ctx;
-      const url = new URL(request.url);
-      const pathname = url.pathname;
-      const method = request.method;
-      const durationMs = Date.now() - startTime;
-
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${status} ${method} ${pathname}`,
-        level: ctx.errored || status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-        timestamp: Date.now(),
-        data: { status, duration_ms: durationMs },
-      });
-
-      const events: SpanEvent[] = breadcrumbsToEvents(scope);
-      const spanStatus = ctx.errored || status >= 500 ? 'error' : 'ok';
-
-      client.finishSpan(spanId, spanStatus, {
-        extraAttributes: {
-          'http.status_code': status,
-          'duration_ms': durationMs,
-        },
-        events,
-      });
-      ctx.finalized = true;
+      finalizeRequest(request, status);
     })
     .as('global');
 }
