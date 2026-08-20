@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { createMockServer, waitForLogs, waitForSpans, buildMockDSN } from 'logtide-mock-server/test-utils';
 import { hub } from '@logtide/core';
+import Elysia from 'elysia';
 import { createApp } from '../src/app.js';
 
 describe('Elysia 2 + @logtide/elysia/next smoke test', () => {
@@ -22,6 +23,11 @@ describe('Elysia 2 + @logtide/elysia/next smoke test', () => {
 
   beforeEach(() => {
     mockServer.reset();
+  });
+
+  it('should resolve the app Elysia 2 peer for the built next export', () => {
+    expect(typeof Elysia.prototype.request).toBe('function');
+    expect(app).toBeInstanceOf(Elysia);
   });
 
   it('should send logs on incoming HTTP requests', async () => {
