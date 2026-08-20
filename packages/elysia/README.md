@@ -41,7 +41,7 @@ bun add @logtide/elysia
 
 ## Quick Start
 
-Use the root export with Elysia 1.4:
+Use the root export with Elysia 1.x:
 
 ```typescript
 import { Elysia } from 'elysia';
@@ -78,6 +78,17 @@ const app = new Elysia()
 
 Do not mix the root and `next` exports: they intentionally target the incompatible Elysia 1.4 and 2.x contracts respectively.
 
+## Version support
+
+| Elysia version | Import | Support |
+| --- | --- | --- |
+| 1.0 to 1.4 | `@logtide/elysia` | Supported |
+| 2.0.0 prereleases from `beta.4` | `@logtide/elysia/next` | Supported |
+| Stable 2.x | `@logtide/elysia/next` | Supported |
+| 3.x | — | Not supported |
+
+npm semver can only match a prerelease when a range names its exact `major.minor.patch` tuple. The `2.0.0-beta.4` range therefore accepts later `2.0.0` prereleases, but not a prerelease on a future 2.x patch or minor. We add support for a new prerelease line after validating it.
+
 ---
 
 ## How It Works
@@ -90,7 +101,7 @@ Both plugins register global lifecycle hooks on the Elysia app:
 | Response | `onAfterHandle` | `afterHandle` + `afterResponse` |
 | Error | `onError` | `error` |
 
-The request hook extracts an incoming `traceparent` and creates a span. The response hooks inject `traceparent` and finish the span using the final mapped status. The error hook marks the span as failed and captures the exception with HTTP context.
+The request hook extracts an incoming `traceparent` and creates a span. The response hooks inject `traceparent` and finish the span using the final mapped status. The error hook captures unexpected and 5xx failures with HTTP context; controlled 4xx responses remain normal request telemetry.
 
 Each plugin is registered with `.as('global')` so it applies to all routes, including those added after the plugin.
 
