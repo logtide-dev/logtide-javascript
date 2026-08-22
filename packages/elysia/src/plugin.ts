@@ -1,31 +1,13 @@
-import type { ClientOptions } from '@logtide/types';
-import type { Scope, SpanEvent } from '@logtide/core';
-import {
-  hub,
-  ConsoleIntegration,
-  GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
-  createTraceparent,
-} from '@logtide/core';
+import type { Scope } from '@logtide/core';
+import { hub, generateTraceId, parseTraceparent, createTraceparent } from '@logtide/core';
 import Elysia from 'elysia';
+import {
+  breadcrumbsToEvents,
+  initializeLogtideElysia,
+  type LogtideElysiaOptions,
+} from './shared';
 
-export interface LogtideElysiaOptions extends ClientOptions {}
-
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
-}
+export type { LogtideElysiaOptions } from './shared';
 
 /**
  * Elysia plugin for LogTide — request tracing, error capture, breadcrumbs.
@@ -41,15 +23,7 @@ function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
  * ```
  */
 export function logtide(options: LogtideElysiaOptions) {
-  hub.init({
-    service: 'elysia',
-    ...options,
-    integrations: [
-      new ConsoleIntegration(),
-      new GlobalErrorIntegration(),
-      ...(options.integrations ?? []),
-    ],
-  });
+  initializeLogtideElysia(options);
 
   const spanMap = new WeakMap<Request, { spanId: string; scope: Scope; traceId: string; startTime: number }>();
 
@@ -149,7 +123,7 @@ export function logtide(options: LogtideElysiaOptions) {
       });
 
       // Convert breadcrumbs to SpanEvents
-      const events: SpanEvent[] = breadcrumbsToEvents(scope);
+      const events = breadcrumbsToEvents(scope);
 
       const extraAttributes: Record<string, string | number | boolean | undefined> = {
         'http.status_code': status,
@@ -191,7 +165,7 @@ export function logtide(options: LogtideElysiaOptions) {
         });
 
         // Convert breadcrumbs to SpanEvents
-        const events: SpanEvent[] = breadcrumbsToEvents(scope);
+        const events = breadcrumbsToEvents(scope);
 
         client.finishSpan(spanId, 'error', {
           extraAttributes: {

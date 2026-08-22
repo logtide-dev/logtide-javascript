@@ -1,31 +1,13 @@
-import type { ClientOptions } from '@logtide/types';
-import type { Scope, SpanEvent } from '@logtide/core';
-import {
-  hub,
-  ConsoleIntegration,
-  GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
-  createTraceparent,
-} from '@logtide/core';
+import type { Scope } from '@logtide/core';
+import { hub, generateTraceId, parseTraceparent, createTraceparent } from '@logtide/core';
 import Elysia from 'elysia-next';
+import {
+  breadcrumbsToEvents,
+  initializeLogtideElysia,
+  type LogtideElysiaOptions,
+} from './shared';
 
-export interface LogtideElysiaOptions extends ClientOptions {}
-
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
-}
+export type { LogtideElysiaOptions } from './shared';
 
 function expectedClientStatus(error: unknown): number | undefined {
   if (error instanceof Response) {
@@ -82,15 +64,7 @@ function withTraceparent(response: Response, traceparent: string): Response {
  * ```
  */
 export function logtide(options: LogtideElysiaOptions) {
-  hub.init({
-    service: 'elysia',
-    ...options,
-    integrations: [
-      new ConsoleIntegration(),
-      new GlobalErrorIntegration(),
-      ...(options.integrations ?? []),
-    ],
-  });
+  initializeLogtideElysia(options);
 
   type ActiveSpan = {
     spanId: string;
@@ -130,7 +104,7 @@ export function logtide(options: LogtideElysiaOptions) {
       data: { status, duration_ms: durationMs, ...(aborted ? { aborted: true } : {}) },
     });
 
-    const events: SpanEvent[] = breadcrumbsToEvents(scope);
+    const events = breadcrumbsToEvents(scope);
     const spanStatus = aborted || ctx.errored || status >= 500 ? 'error' : 'ok';
 
     client.finishSpan(spanId, spanStatus, {

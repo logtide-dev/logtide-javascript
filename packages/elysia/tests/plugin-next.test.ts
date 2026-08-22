@@ -1,17 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import Elysia, { NotFound, status, t } from 'elysia-next';
 import { logtide } from '../src/plugin-next';
-import type { InternalLogEntry, Span } from '@logtide/types';
-
-function createMockTransport() {
-  return {
-    logs: [] as InternalLogEntry[],
-    spans: [] as Span[],
-    async sendLogs(logs: InternalLogEntry[]) { this.logs.push(...logs); },
-    async sendSpans(spans: Span[]) { this.spans.push(...spans); },
-    async flush() {},
-  };
-}
+import { createMockTransport } from './helpers';
 
 describe('@logtide/elysia/next plugin', () => {
   let transport: ReturnType<typeof createMockTransport>;
