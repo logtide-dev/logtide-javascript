@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
 import { websocket } from 'elysia/websocket';
+// The test command creates this consumer-resolved runtime bundle before typechecking.
+// @ts-expect-error Bun's generated bundle intentionally has no declaration file.
 import { logtide } from '../.bun-test/next.js';
 import { hub } from '@logtide/core';
 import { buildMockDSN, createMockServer, waitForSpans } from 'logtide-mock-server/test-utils';
 
 let mockServer: ReturnType<typeof createMockServer>;
 let mockUrl: string;
-let app: Elysia;
+let app: { server?: { port?: number }; stop(): unknown };
 
 afterAll(async () => {
   await hub.close();
