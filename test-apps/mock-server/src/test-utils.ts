@@ -15,7 +15,7 @@ export async function waitForLogs(
 
   while (Date.now() < deadline) {
     const res = await fetch(`${mockUrl}/test/logs`);
-    const data = await res.json();
+    const data = await res.json() as { logs: ReceivedLog[] };
     if (data.logs.length >= expectedCount) {
       return data.logs;
     }
@@ -23,7 +23,7 @@ export async function waitForLogs(
   }
 
   const res = await fetch(`${mockUrl}/test/logs`);
-  const data = await res.json();
+  const data = await res.json() as { logs: ReceivedLog[] };
   if (data.logs.length >= expectedCount) {
     return data.logs;
   }
@@ -45,7 +45,7 @@ export async function waitForSpans(
 
   while (Date.now() < deadline) {
     const res = await fetch(`${mockUrl}/test/spans`);
-    const data = await res.json();
+    const data = await res.json() as { spans: ReceivedSpan[] };
     if (data.spans.length >= expectedCount) {
       return data.spans;
     }
@@ -53,7 +53,7 @@ export async function waitForSpans(
   }
 
   const res = await fetch(`${mockUrl}/test/spans`);
-  const data = await res.json();
+  const data = await res.json() as { spans: ReceivedSpan[] };
   if (data.spans.length >= expectedCount) {
     return data.spans;
   }

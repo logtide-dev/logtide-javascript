@@ -5,6 +5,7 @@ packages:
   - "test-apps/node-fastify"
   - "test-apps/hono"
   - "test-apps/elysia"
+  - "test-apps/elysia-v2"
   - "test-apps/nextjs"
   - "test-apps/nuxt"
   - "test-apps/sveltekit"

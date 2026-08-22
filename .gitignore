@@ -39,6 +39,7 @@ coverage/
 .cache/
 .temp/
 tmp/
+.bun-test/
 
 # Framework build output
 .next/
