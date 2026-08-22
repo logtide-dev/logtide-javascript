@@ -8,7 +8,7 @@ import {
   parseTraceparent,
   createTraceparent,
 } from '@logtide/core';
-import Elysia, { StatusMap } from 'elysia-next';
+import Elysia from 'elysia-next';
 
 export interface LogtideElysiaOptions extends ClientOptions {}
 
@@ -27,47 +27,45 @@ function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
   }));
 }
 
-function isHttpStatus(status: unknown): status is number {
-  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
-}
-
-function statusFromSet(value: unknown): number | undefined {
-  if (isHttpStatus(value)) return value;
-
-  if (typeof value === 'string' && Object.hasOwn(StatusMap, value)) {
-    const status = StatusMap[value as keyof typeof StatusMap];
-    return isHttpStatus(status) ? status : undefined;
+function expectedClientStatus(error: unknown): number | undefined {
+  if (error instanceof Response) {
+    return error.status >= 400 && error.status < 500 ? error.status : undefined;
   }
 
-  return undefined;
-}
-
-function statusFromResponse(value: unknown): number | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-
-  const candidate = value as {
-    code?: unknown;
-    status?: unknown;
-    headers?: unknown;
-  };
-
-  if (
-    Object.getPrototypeOf(value)?.constructor?.name === 'ElysiaStatus' &&
-    isHttpStatus(candidate.code)
-  ) {
-    return candidate.code;
+  if (typeof error !== 'object' || error === null || !('status' in error)) {
+    return undefined;
   }
 
-  if (isHttpStatus(candidate.status) && candidate.headers instanceof Headers) {
-    return candidate.status;
-  }
-
-  return undefined;
+  const { status } = error as { status: unknown };
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500
+    ? status
+    : undefined;
 }
 
 function isExpectedClientStatus(error: unknown): boolean {
-  const status = statusFromResponse(error);
-  return status !== undefined && status >= 400 && status < 500;
+  return expectedClientStatus(error) !== undefined;
+}
+
+function isWebSocketUpgrade(request: Request): boolean {
+  return request.method === 'GET' && request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+}
+
+function withTraceparent(response: Response, traceparent: string): Response {
+  try {
+    response.headers.set('traceparent', traceparent);
+    return response;
+  } catch {
+    if (response.status < 200 || response.status > 599) return response;
+
+    const headers = new Headers(response.headers);
+    headers.set('traceparent', traceparent);
+
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
 }
 
 /**
@@ -99,6 +97,8 @@ export function logtide(options: LogtideElysiaOptions) {
     scope: Scope;
     traceId: string;
     startTime: number;
+    method: string;
+    pathname: string;
     finalized: boolean;
     errored: boolean;
     abortHandler?: () => void;
@@ -118,10 +118,7 @@ export function logtide(options: LogtideElysiaOptions) {
     const client = hub.getClient();
     if (!client) return;
 
-    const { scope, spanId, startTime } = ctx;
-    const url = new URL(request.url);
-    const pathname = url.pathname;
-    const method = request.method;
+    const { scope, spanId, startTime, method, pathname } = ctx;
     const durationMs = Date.now() - startTime;
 
     scope.addBreadcrumb({
@@ -146,129 +143,137 @@ export function logtide(options: LogtideElysiaOptions) {
     });
   }
 
-  return new Elysia({ name: '@logtide/elysia/next' })
-    .request(({ request }) => {
-      const client = hub.getClient();
-      if (!client) return;
+  function startRequest(request: Request) {
+    if (spanMap.has(request)) return;
 
-      // Extract trace context
-      const traceparent = request.headers.get('traceparent');
-      let traceId: string;
-      let parentSpanId: string | undefined;
+    const client = hub.getClient();
+    if (!client) return;
 
-      if (traceparent) {
-        const ctx = parseTraceparent(traceparent);
-        if (ctx) {
-          traceId = ctx.traceId;
-          parentSpanId = ctx.parentSpanId;
-        } else {
-          traceId = generateTraceId();
-        }
+    const traceparent = request.headers.get('traceparent');
+    let traceId: string;
+    let parentSpanId: string | undefined;
+
+    if (traceparent) {
+      const ctx = parseTraceparent(traceparent);
+      if (ctx) {
+        traceId = ctx.traceId;
+        parentSpanId = ctx.parentSpanId;
       } else {
         traceId = generateTraceId();
       }
+    } else {
+      traceId = generateTraceId();
+    }
 
-      const scope = client.createScope(traceId);
-      const url = new URL(request.url);
-      const method = request.method;
-      const pathname = url.pathname;
+    const scope = client.createScope(traceId);
+    const url = new URL(request.url);
+    const method = request.method;
+    const pathname = url.pathname;
+    const userAgent = request.headers.get('user-agent');
+    const forwardedFor = request.headers.get('x-forwarded-for');
+    const queryString = url.search;
 
-      // Collect start-time attributes
-      const userAgent = request.headers.get('user-agent');
-      const forwardedFor = request.headers.get('x-forwarded-for');
-      const queryString = url.search;
+    const startAttributes: Record<string, string | number | boolean | undefined> = {
+      'http.method': method,
+      'http.url': request.url,
+      'http.target': pathname,
+    };
+    if (userAgent) startAttributes['http.user_agent'] = userAgent;
+    if (forwardedFor) startAttributes['net.peer.ip'] = forwardedFor;
+    if (queryString) startAttributes['http.query_string'] = queryString;
 
-      const startAttributes: Record<string, string | number | boolean | undefined> = {
-        'http.method': method,
-        'http.url': request.url,
-        'http.target': pathname,
-      };
-      if (userAgent) {
-        startAttributes['http.user_agent'] = userAgent;
-      }
-      if (forwardedFor) {
-        startAttributes['net.peer.ip'] = forwardedFor;
-      }
-      if (queryString) {
-        startAttributes['http.query_string'] = queryString;
-      }
+    const span = client.startSpan({
+      name: `${method} ${pathname}`,
+      traceId,
+      parentSpanId,
+      attributes: startAttributes,
+    });
+    scope.spanId = span.spanId;
 
-      const span = client.startSpan({
-        name: `${method} ${pathname}`,
-        traceId,
-        parentSpanId,
-        attributes: startAttributes,
-      });
+    const startTime = Date.now();
+    scope.addBreadcrumb({
+      type: 'http',
+      category: 'request',
+      message: `${method} ${pathname}`,
+      timestamp: Date.now(),
+      data: {
+        method,
+        url: request.url,
+        ...(userAgent ? { userAgent } : {}),
+      },
+    });
 
-      scope.spanId = span.spanId;
+    const ctx: ActiveSpan = {
+      spanId: span.spanId,
+      scope,
+      traceId,
+      startTime,
+      method,
+      pathname,
+      finalized: false,
+      errored: false,
+    };
+    ctx.abortHandler = () => finalizeRequest(request, 499, true);
 
-      // Capture startTime BEFORE adding the breadcrumb
-      const startTime = Date.now();
+    spanMap.set(request, ctx);
+    request.signal.addEventListener('abort', ctx.abortHandler, { once: true });
+    if (request.signal.aborted) ctx.abortHandler();
+  }
 
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'request',
-        message: `${method} ${pathname}`,
-        timestamp: Date.now(),
-        data: {
-          method,
-          url: request.url,
-          ...(userAgent ? { userAgent } : {}),
-        },
-      });
-
-      const ctx: ActiveSpan = {
-        spanId: span.spanId,
-        scope,
-        traceId,
-        startTime,
-        finalized: false,
-        errored: false,
-      };
-      ctx.abortHandler = () => finalizeRequest(request, 499, true);
-
-      spanMap.set(request, ctx);
-      request.signal.addEventListener('abort', ctx.abortHandler, { once: true });
-      if (request.signal.aborted) ctx.abortHandler();
-    })
-    .afterHandle(({ request, set }) => {
-      const ctx = spanMap.get(request);
-      if (!ctx) return;
-
-      set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
-    })
-    .mapResponse(({ request, set }) => {
-      const ctx = spanMap.get(request);
-      if (!ctx) return;
-
-      // Early returns from request hooks skip afterHandle but pass through mapResponse.
-      set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
-    })
-    .error(({ request, error, set }) => {
+  return new Elysia({ name: '@logtide/elysia/next' })
+    .error(({ request, error }) => {
       const client = hub.getClient();
       const ctx = spanMap.get(request);
-      if (!client) return;
+      if (!client || !ctx || ctx.finalized || isExpectedClientStatus(error)) return;
 
       if (ctx) {
-        set.headers.traceparent = createTraceparent(ctx.traceId, ctx.spanId, true);
-
-        if (isExpectedClientStatus(error)) return;
-
         ctx.errored = true;
         client.captureError(error, {
           'http.url': request.url,
           'http.method': request.method,
         }, ctx.scope);
-      } else if (!isExpectedClientStatus(error)) {
-        client.captureError(error, {
-          'http.url': request.url,
-          'http.method': request.method,
-        });
       }
     })
-    .afterResponse(({ request, responseValue, set }) => {
-      const status = statusFromSet(set.status) ?? statusFromResponse(responseValue) ?? 200;
-      finalizeRequest(request, status);
+    .wrap((next) => async (request, ...args) => {
+      startRequest(request);
+
+      try {
+        const response = await next(request, ...args) as Response | undefined;
+        const ctx = spanMap.get(request);
+
+        if (response === undefined) {
+          if (isWebSocketUpgrade(request)) {
+            finalizeRequest(request, 101);
+          } else if (ctx) {
+            ctx.errored = true;
+            finalizeRequest(request, 500);
+          }
+          return response as unknown as Response;
+        }
+
+        const tracedResponse = ctx
+          ? withTraceparent(response, createTraceparent(ctx.traceId, ctx.spanId, true))
+          : response;
+        finalizeRequest(request, response.status);
+        return tracedResponse;
+      } catch (error) {
+        const clientStatus = expectedClientStatus(error);
+        const ctx = spanMap.get(request);
+        if (clientStatus !== undefined) {
+          finalizeRequest(request, clientStatus);
+          throw error;
+        }
+
+        if (ctx && !ctx.finalized) {
+          ctx.errored = true;
+          hub.getClient()?.captureError(error, {
+            'http.url': request.url,
+            'http.method': request.method,
+          }, ctx.scope);
+        }
+        finalizeRequest(request, 500);
+        throw error;
+      }
     })
     .as('global');
 }

@@ -56,11 +56,6 @@ function patchDeclaration(declaration) {
     );
 }
 
-function hasDevelopmentAlias(declaration) {
-  const sourceFile = ts.createSourceFile('next.d.ts', declaration, ts.ScriptTarget.Latest, false);
-  return aliasSpecifiers(sourceFile).length > 0;
-}
-
 export async function patchNextDeclarations(paths = declarationPaths) {
   const patchedDeclarations = [];
 
@@ -68,8 +63,8 @@ export async function patchNextDeclarations(paths = declarationPaths) {
     const declaration = await readFile(path, 'utf8');
     const patched = patchDeclaration(declaration);
 
-    if (hasDevelopmentAlias(patched)) {
-      throw new Error(`Expected ${path} to contain no elysia-next module specifiers after patching`);
+    if (new RegExp(`\\b${developmentAlias}\\b`).test(patched)) {
+      throw new Error(`Expected ${path} to contain no elysia-next development alias after patching`);
     }
 
     patchedDeclarations.push([path, patched, declaration]);

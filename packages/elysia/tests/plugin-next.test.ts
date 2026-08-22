@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import Elysia, { NotFound, status } from 'elysia-next';
+import Elysia, { NotFound, status, t } from 'elysia-next';
 import { logtide } from '../src/plugin-next';
 import type { InternalLogEntry, Span } from '@logtide/types';
 
@@ -46,6 +46,47 @@ describe('@logtide/elysia/next plugin', () => {
     const span = transport.spans.find(s => s.name.includes('/hello'));
     expect(span).toBeDefined();
     expect(span!.status).toBe('ok');
+  });
+
+  it('should finalize spans for routes registered before the plugin', async () => {
+    const app = new Elysia()
+      .get('/before-plugin', () => 'ok')
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }));
+
+    const response = await app.handle(new Request('http://localhost/before-plugin'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('traceparent')).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
+    );
+    const spans = transport.spans.filter((span) => span.name.includes('/before-plugin'));
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status).toBe('ok');
+    expect(spans[0].attributes['http.status_code']).toBe(200);
+  });
+
+  it('should trace early responses from request hooks registered before the plugin', async () => {
+    const app = new Elysia()
+      .request(() => status(202, 'accepted'))
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }));
+
+    const response = await app.handle(new Request('http://localhost/pre-plugin-early'));
+
+    expect(response.status).toBe(202);
+    expect(response.headers.get('traceparent')).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
+    );
+    const spans = transport.spans.filter((span) => span.name.includes('/pre-plugin-early'));
+    expect(spans).toHaveLength(1);
+    expect(spans[0].attributes['http.status_code']).toBe(202);
   });
 
   it('should extract incoming traceparent', async () => {
@@ -275,7 +316,7 @@ describe('@logtide/elysia/next plugin', () => {
     expect(span?.attributes['http.status_code']).toBe(201);
   });
 
-  it('should use the status carried by Elysia 2 errors', async () => {
+  it('should not report Elysia 2 NotFound errors', async () => {
     const app = new Elysia()
       .use(logtide({
         dsn: 'https://lp_key@api.logtide.dev/proj',
@@ -292,10 +333,139 @@ describe('@logtide/elysia/next plugin', () => {
     expect(response.headers.get('traceparent')).toMatch(
       /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
     );
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
     const spans = transport.spans.filter(s => s.name.includes('/not-found-error'));
     expect(spans).toHaveLength(1);
     expect(spans[0].attributes['http.status_code']).toBe(404);
-    expect(spans[0].status).toBe('error');
+    expect(spans[0].status).toBe('ok');
+  });
+
+  it('should not report unmatched routes as errors', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }));
+
+    const response = await app.handle(new Request('http://localhost/missing'));
+
+    expect(response.status).toBe(404);
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find(s => s.name.includes('/missing'));
+    expect(span?.attributes['http.status_code']).toBe(404);
+    expect(span?.status).toBe('ok');
+  });
+
+  it('should not report validation errors as errors', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .post('/validated', { body: t.Object({ id: t.Number() }) }, () => 'ok');
+
+    const response = await app.handle(new Request('http://localhost/validated', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'not-a-number' }),
+    }));
+
+    expect(response.status).toBe(422);
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find(s => s.name.includes('/validated'));
+    expect(span?.attributes['http.status_code']).toBe(422);
+    expect(span?.status).toBe('ok');
+  });
+
+  it('should not report unsupported methods as errors', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/get-only', () => 'ok');
+
+    const response = await app.handle(new Request('http://localhost/get-only', { method: 'POST' }));
+
+    expect(response.status).toBe(404);
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find(s => s.name.includes('/get-only'));
+    expect(span?.attributes['http.status_code']).toBe(404);
+    expect(span?.status).toBe('ok');
+  });
+
+  it('should preserve immutable error responses', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/response-error', () => Response.error());
+
+    await expect(app.handle(new Request('http://localhost/response-error'))).resolves.toBeInstanceOf(Response);
+  });
+
+  it('should add traceparent to immutable redirect responses', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/redirect', () => Response.redirect('http://localhost/destination', 302));
+
+    const response = await app.handle(new Request('http://localhost/redirect'));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('http://localhost/destination');
+    expect(response.headers.get('traceparent')).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
+    );
+  });
+
+  it('should capture errors thrown by later wrappers', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .wrap((next) => async (request, ...args) => {
+        await next(request, ...args);
+        throw new Error('wrapper failure');
+      })
+      .get('/wrapper-error', () => 'ok');
+
+    await expect(app.handle(new Request('http://localhost/wrapper-error'))).rejects.toThrow('wrapper failure');
+
+    expect(transport.logs.some(log => log.level === 'error')).toBe(true);
+    const span = transport.spans.find(s => s.name.includes('/wrapper-error'));
+    expect(span?.status).toBe('error');
+  });
+
+  it('should not report expected client errors thrown by later wrappers', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .wrap((next) => async (request, ...args) => {
+        await next(request, ...args);
+        throw status(401, 'unauthorized');
+      })
+      .get('/wrapper-401', () => 'ok');
+
+    await expect(app.handle(new Request('http://localhost/wrapper-401'))).rejects.toBeDefined();
+
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find(s => s.name.includes('/wrapper-401'));
+    expect(span?.attributes['http.status_code']).toBe(401);
+    expect(span?.status).toBe('ok');
   });
 
   it('should capture errors thrown by later afterHandle hooks', async () => {
@@ -493,6 +663,40 @@ describe('@logtide/elysia/next plugin', () => {
     const span = transport.spans.find(s => s.name.includes('/boom'));
     expect(span).toBeDefined();
     expect(span!.status).toBe('error');
+  });
+
+  it('should not report abort errors after the span has finished', async () => {
+    const controller = new AbortController();
+    let handlerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/abort-error', async ({ request }) => {
+        handlerStarted();
+        await new Promise<void>((resolve) => {
+          request.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        throw new Error('request aborted');
+      });
+
+    const responsePromise = app.handle(new Request('http://localhost/abort-error', {
+      signal: controller.signal,
+    }));
+    await started;
+    controller.abort();
+    await responsePromise;
+
+    expect(transport.logs.some(log => log.level === 'error')).toBe(false);
+    const span = transport.spans.find((entry) => entry.name.includes('/abort-error'));
+    expect(span?.attributes['http.status_code']).toBe(499);
+    expect(span?.status).toBe('error');
   });
 
   it('should finish exactly one span when the client aborts', async () => {
