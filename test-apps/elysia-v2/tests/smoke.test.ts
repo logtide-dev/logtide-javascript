@@ -3,6 +3,7 @@ import { createMockServer, waitForLogs, waitForSpans, buildMockDSN } from 'logti
 import { hub } from '@logtide/core';
 import Elysia from 'elysia';
 import { createApp } from '../src/app.js';
+import { logtide } from '@logtide/elysia/next';
 
 describe('Elysia 2 + @logtide/elysia/next smoke test', () => {
   let mockServer: ReturnType<typeof createMockServer>;
@@ -26,8 +27,16 @@ describe('Elysia 2 + @logtide/elysia/next smoke test', () => {
   });
 
   it('should resolve the app Elysia 2 peer for the built next export', () => {
+    const plugin = logtide({
+      dsn: buildMockDSN(mockUrl),
+      service: 'test-elysia-v2-peer-resolution',
+    });
+
     expect(typeof Elysia.prototype.request).toBe('function');
-    expect(app).toBeInstanceOf(Elysia);
+    expect(plugin).toBeInstanceOf(Elysia);
+
+    // logtide() initializes the global hub, so restore the app's test client for later cases.
+    app = createApp(buildMockDSN(mockUrl));
   });
 
   it('should send logs on incoming HTTP requests', async () => {

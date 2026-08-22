@@ -1,17 +1,17 @@
-import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-const require = createRequire(import.meta.url);
-const elysiaPeer = require.resolve('elysia');
+const elysiaPeer = fileURLToPath(import.meta.resolve('elysia'));
 
 export default defineConfig({
   resolve: {
     // A published package resolves its bare `elysia` import from the consuming app's peer.
     // The workspace symlink exposes @logtide/elysia's Elysia 1 devDependency instead, so
     // model consumer resolution explicitly rather than relying on Vite's global dedupe.
-    alias: {
-      elysia: elysiaPeer,
-    },
+    alias: [
+      // Match only the bare runtime import. Elysia subpath imports retain their own exports.
+      { find: /^elysia$/, replacement: elysiaPeer },
+    ],
   },
   test: {
     globals: false,

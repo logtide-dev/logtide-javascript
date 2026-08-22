@@ -34,6 +34,7 @@
   "scripts": {
     "build": "tsup && node scripts/patch-next-declarations.mjs",
     "test": "vitest run",
+    "test:declarations": "tsc --project tests/fixtures/next-declarations-consumer/tsconfig.json && node scripts/validate-next-declarations.mjs",
     "typecheck": "tsc --noEmit",
     "clean": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\""
   },

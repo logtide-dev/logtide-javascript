@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "elysia": ["../../../node_modules/elysia-next"],
+      "elysia/types": ["../../../node_modules/elysia-next/dist/types.d.ts"],
+      "elysia/*": ["../../../node_modules/elysia-next/*"]
+    }
+  },
+  "include": ["index.ts"]
+}
