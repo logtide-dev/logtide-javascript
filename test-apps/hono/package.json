@@ -9,12 +9,12 @@
   "dependencies": {
     "@logtide/hono": "workspace:*",
     "@logtide/core": "workspace:*",
-    "hono": "^4.7.0",
-    "@hono/node-server": "^1.13.0"
+    "hono": "^4.13.3",
+    "@hono/node-server": "^1.19.15"
   },
   "devDependencies": {
     "logtide-mock-server": "workspace:*",
-    "vitest": "^3.0.0",
+    "vitest": "^3.2.7",
     "typescript": "^5.7.0"
   }
 }

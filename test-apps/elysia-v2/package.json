@@ -19,6 +19,6 @@
     "@types/bun": "^1.4.0",
     "logtide-mock-server": "workspace:*",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^3.2.7"
   }
 }

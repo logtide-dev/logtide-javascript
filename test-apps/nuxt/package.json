@@ -11,7 +11,7 @@
   "dependencies": {
     "@logtide/nuxt": "workspace:*",
     "@logtide/core": "workspace:*",
-    "nuxt": "^3.21.0",
+    "nuxt": "^3.21.11",
     "vue": "^3.5.0"
   },
   "devDependencies": {
