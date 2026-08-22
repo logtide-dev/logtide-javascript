@@ -93,17 +93,21 @@ npm semver can only match a prerelease when a range names its exact `major.minor
 
 ## How It Works
 
-Both plugins register global lifecycle hooks on the Elysia app:
+The two plugins hook into the Elysia app differently, because Elysia 2 replaced the lifecycle contract the 1.4 plugin was built on:
 
-| Stage | Elysia 1.4 (`@logtide/elysia`) | Elysia 2 (`@logtide/elysia/next`) |
+| | Elysia 1.4 (`@logtide/elysia`) | Elysia 2 (`@logtide/elysia/next`) |
 |-------|---------------------------------|-------------------------------------|
-| Request | `onRequest` | `request` |
-| Response | `onAfterHandle` | `afterHandle` + `afterResponse` |
-| Error | `onError` | `error` |
+| Span start | `onRequest` | `wrap` |
+| Span finish and `traceparent` | `onAfterHandle` | `wrap` |
+| Error capture | `onError` | `error` |
 
-The request hook extracts an incoming `traceparent` and creates a span. The response hooks inject `traceparent` and finish the span using the final mapped status. The error hook captures unexpected and 5xx failures with HTTP context; controlled 4xx responses remain normal request telemetry.
+On Elysia 1.4 the request hook extracts an incoming `traceparent` and creates a span, and the response hook injects `traceparent` and finishes the span using the final mapped status.
 
-Each plugin is registered with `.as('global')` so it applies to all routes, including those added after the plugin.
+On Elysia 2 both ends live in a single `wrap` around the app's fetch handler. Wrapping is what makes the span survive paths the hooks never see: client aborts, responses returned early by other plugins, WebSocket upgrades, and routes registered before the plugin. The error hook captures failures with HTTP context, while responses Elysia produced deliberately (`status()`, `NotFound`, validation failures, tagged `HTTPError`s) with a 4xx status stay normal request telemetry. The 1.4 plugin reports every error, 4xx included.
+
+Instrumentation failures are swallowed on both plugins: a broken transport or integration leaves a request untraced, it never breaks the response.
+
+Each plugin is registered with `.as('global')` so it applies to all routes.
 
 ---
 

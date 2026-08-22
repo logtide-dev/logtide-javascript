@@ -1,6 +1,6 @@
 {
   "name": "@logtide/hono",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "LogTide SDK middleware for Hono — request tracing and error capture",
   "type": "module",
   "main": "./dist/index.cjs",

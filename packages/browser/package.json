@@ -1,6 +1,6 @@
 {
   "name": "@logtide/browser",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Logtide browser SDK — Web Vitals, breadcrumbs, session context, offline resilience",
   "type": "module",
   "main": "./dist/index.cjs",

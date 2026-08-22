@@ -5,4 +5,4 @@
  * that way, stamping the wrong version on every log entry.
  */
 export const SDK_NAME = 'logtide-javascript';
-export const SDK_VERSION = '0.12.0';
+export const SDK_VERSION = '0.13.0';

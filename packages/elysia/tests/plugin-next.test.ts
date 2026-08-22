@@ -387,6 +387,46 @@ describe('@logtide/elysia/next plugin', () => {
     expect(span?.status).toBe('ok');
   });
 
+  it('should capture application errors that carry an http status field', async () => {
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport,
+      }))
+      .get('/downstream', () => {
+        const error = new Error('upstream rejected the token') as Error & { status: number };
+        error.status = 403;
+        throw error;
+      });
+
+    await app.handle(new Request('http://localhost/downstream'));
+
+    const errorLog = transport.logs.find(log => log.level === 'error');
+    expect(errorLog).toBeDefined();
+    expect(errorLog!.message).toContain('upstream rejected the token');
+  });
+
+  it('should not fail the request when span delivery throws', async () => {
+    const failingTransport = {
+      ...createMockTransport(),
+      sendSpans(): Promise<void> { throw new Error('span delivery exploded'); },
+    };
+
+    const app = new Elysia()
+      .use(logtide({
+        dsn: 'https://lp_key@api.logtide.dev/proj',
+        service: 'elysia-test',
+        transport: failingTransport,
+      }))
+      .get('/healthy', () => 'still here');
+
+    const response = await app.handle(new Request('http://localhost/healthy'));
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('still here');
+  });
+
   it('should preserve immutable error responses', async () => {
     const app = new Elysia()
       .use(logtide({

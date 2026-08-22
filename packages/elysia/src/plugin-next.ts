@@ -1,6 +1,6 @@
 import type { Scope } from '@logtide/core';
 import { hub, generateTraceId, parseTraceparent, createTraceparent } from '@logtide/core';
-import Elysia from 'elysia-next';
+import Elysia, { ElysiaError, ElysiaStatus, HTTPError } from 'elysia-next';
 import {
   breadcrumbsToEvents,
   initializeLogtideElysia,
@@ -9,19 +9,38 @@ import {
 
 export type { LogtideElysiaOptions } from './shared';
 
+/**
+ * Status of a response Elysia produced deliberately — `status()`, the built-in
+ * errors (`NotFound`, `ParseError`, `ValidationError`), a tagged `HTTPError`,
+ * or a raw `Response` — and `undefined` for anything else.
+ *
+ * A plain application error is not controlled even when it carries a `status`
+ * field: HTTP and database clients routinely attach one, and treating those as
+ * deliberate would drop real failures from telemetry.
+ *
+ * Branding is checked structurally as well as by `instanceof`, because a
+ * consumer with two Elysia copies in its tree has classes that fail identity
+ * checks against the ones bundled here.
+ */
+function controlledStatus(error: unknown): number | undefined {
+  if (error instanceof Response) return error.status;
+  if (typeof error !== 'object' || error === null) return undefined;
+
+  const controlled =
+    error instanceof ElysiaStatus ||
+    error instanceof ElysiaError ||
+    error instanceof HTTPError ||
+    typeof (error as { problemType?: unknown }).problemType === 'string' ||
+    error.constructor?.name === 'ElysiaStatus';
+  if (!controlled) return undefined;
+
+  const { status } = error as { status?: unknown };
+  return typeof status === 'number' && Number.isInteger(status) ? status : undefined;
+}
+
 function expectedClientStatus(error: unknown): number | undefined {
-  if (error instanceof Response) {
-    return error.status >= 400 && error.status < 500 ? error.status : undefined;
-  }
-
-  if (typeof error !== 'object' || error === null || !('status' in error)) {
-    return undefined;
-  }
-
-  const { status } = error as { status: unknown };
-  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500
-    ? status
-    : undefined;
+  const status = controlledStatus(error);
+  return status !== undefined && status >= 400 && status < 500 ? status : undefined;
 }
 
 function isExpectedClientStatus(error: unknown): boolean {
@@ -85,39 +104,56 @@ export function logtide(options: LogtideElysiaOptions) {
     if (!ctx || ctx.finalized) return;
 
     ctx.finalized = true;
-    if (ctx.abortHandler) {
-      request.signal.removeEventListener('abort', ctx.abortHandler);
+
+    // Telemetry is best-effort. A throw here would escape into the request
+    // pipeline and turn a delivered response into a failed request.
+    try {
+      if (ctx.abortHandler) {
+        request.signal.removeEventListener('abort', ctx.abortHandler);
+      }
+
+      const client = hub.getClient();
+      if (!client) return;
+
+      const { scope, spanId, startTime, method, pathname } = ctx;
+      const durationMs = Date.now() - startTime;
+
+      scope.addBreadcrumb({
+        type: 'http',
+        category: 'response',
+        message: `${status} ${method} ${pathname}`,
+        level: aborted || ctx.errored || status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+        timestamp: Date.now(),
+        data: { status, duration_ms: durationMs, ...(aborted ? { aborted: true } : {}) },
+      });
+
+      const events = breadcrumbsToEvents(scope);
+      const spanStatus = aborted || ctx.errored || status >= 500 ? 'error' : 'ok';
+
+      client.finishSpan(spanId, spanStatus, {
+        extraAttributes: {
+          'http.status_code': status,
+          'duration_ms': durationMs,
+          ...(aborted ? { 'http.request.aborted': true } : {}),
+        },
+        events,
+      });
+    } catch {
+      // Swallowed: the span is already marked finalized, so nothing retries.
     }
-
-    const client = hub.getClient();
-    if (!client) return;
-
-    const { scope, spanId, startTime, method, pathname } = ctx;
-    const durationMs = Date.now() - startTime;
-
-    scope.addBreadcrumb({
-      type: 'http',
-      category: 'response',
-      message: `${status} ${method} ${pathname}`,
-      level: aborted || ctx.errored || status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-      timestamp: Date.now(),
-      data: { status, duration_ms: durationMs, ...(aborted ? { aborted: true } : {}) },
-    });
-
-    const events = breadcrumbsToEvents(scope);
-    const spanStatus = aborted || ctx.errored || status >= 500 ? 'error' : 'ok';
-
-    client.finishSpan(spanId, spanStatus, {
-      extraAttributes: {
-        'http.status_code': status,
-        'duration_ms': durationMs,
-        ...(aborted ? { 'http.request.aborted': true } : {}),
-      },
-      events,
-    });
   }
 
   function startRequest(request: Request) {
+    // Telemetry is best-effort. A throw here runs before the handler does, so
+    // it would fail the request outright rather than leaving it untraced.
+    try {
+      beginSpan(request);
+    } catch {
+      // Swallowed: the request proceeds without a span.
+    }
+  }
+
+  function beginSpan(request: Request) {
     if (spanMap.has(request)) return;
 
     const client = hub.getClient();

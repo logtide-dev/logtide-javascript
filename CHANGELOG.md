@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-08-22
+
 ### Added
 
-- **`@logtide/elysia/next`** — an isolated Elysia 2.x integration using the new `request`, `afterHandle`, and `error` lifecycle contracts. The existing `@logtide/elysia` export remains on the Elysia 1.4 contract.
+- **`@logtide/elysia/next`** — an isolated Elysia 2.x integration built on the new `wrap` and `error` lifecycle contracts. Wrapping the fetch handler keeps spans correct on paths the lifecycle hooks never reach: client aborts, responses returned early by other plugins, WebSocket upgrades, and routes registered before the plugin. The existing `@logtide/elysia` export remains on the Elysia 1.4 contract.
+
+### Fixed
+
+- **`@logtide/elysia`: `typebox` is no longer a required peer.** Elysia 1.x depends on `@sinclair/typebox`, so every existing consumer saw an unmet peer warning, and installs failed outright under `strict-peer-dependencies`. It is now declared optional and only needed by the `/next` export.
+- **`@logtide/elysia/next` no longer drops real application errors.** Any thrown object carrying a 4xx `status` field was treated as a deliberate client response, so errors from HTTP and database clients (which routinely attach one) never reached LogTide. Only responses Elysia produced on purpose — `status()`, `NotFound`, validation failures, tagged `HTTPError`s, raw `Response`s — are now exempt.
+- **`@logtide/elysia/next` instrumentation failures no longer break requests.** A throwing transport or integration propagated out of the fetch wrapper and turned a delivered response into a failed request. Span bookkeeping is now best-effort: a failure leaves the request untraced instead.
 
 ## [0.12.0] - 2026-08-06
 
