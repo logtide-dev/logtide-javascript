@@ -132,6 +132,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -140,6 +145,9 @@ jobs:
 
       - name: Run smoke tests (Hono, Elysia, Express, Fastify)
         run: pnpm test:smoke
+
+      - name: Run Elysia v2 WebSocket regression test
+        run: pnpm --filter test-app-elysia-v2 test:websocket
 
   # ====================
   # E2E Tests (Playwright)

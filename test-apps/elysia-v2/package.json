@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:websocket": "bun build ../../packages/elysia/dist/next.js --outdir .bun-test --external elysia --external @logtide/core --external @logtide/types && bun test ./tests/websocket.bun.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
