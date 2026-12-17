@@ -12,6 +12,6 @@
     "version:set": "node scripts/version.mjs"
   },
   "devDependencies": {
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   }
 }
