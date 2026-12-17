@@ -88,6 +88,22 @@ export function logtide(options: LogtideExpressOptions) {
       return;
     }
 
+    // Express resets req.baseUrl when a request leaves a router, so a response
+    // written by an error handler would lose the mount prefix. Remember the full
+    // template at the moment the route is matched.
+    let matchedRoute: string | undefined;
+    let currentRoute: unknown = req.route;
+    Object.defineProperty(req, 'route', {
+      configurable: true,
+      enumerable: true,
+      get: () => currentRoute,
+      set: (value: unknown) => {
+        currentRoute = value;
+        const path = (value as { path?: unknown } | undefined)?.path;
+        if (typeof path === 'string') matchedRoute = joinRoutePath(req.baseUrl, path);
+      },
+    });
+
     // Make scope available on the request object
     req.logtideScope = handle.scope;
     req.logtideTraceId = handle.traceId;
@@ -147,7 +163,7 @@ export function logtide(options: LogtideExpressOptions) {
 
       handle.finish({
         status,
-        route: routeTemplate(req),
+        route: matchedRoute ?? routeTemplate(req),
         aborted,
         attributes: extraAttributes,
         logServerError: true,

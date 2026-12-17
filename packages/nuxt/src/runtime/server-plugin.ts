@@ -5,7 +5,8 @@ import {
   startServerSpan,
 } from '@logtide/core';
 import type { ServerSpan } from '@logtide/core';
-import { defineNitroPlugin, getRequestURL, getRequestHeaders, getRequestIP } from 'h3';
+import { getRequestURL, getRequestHeaders, getRequestIP } from 'h3';
+import { defineNitroPlugin, useRuntimeConfig } from 'nitropack/runtime';
 
 /**
  * Route template matched by the Nitro router. The page renderer and other
@@ -82,9 +83,11 @@ export default defineNitroPlugin((nitroApp) => {
     // Store on event context so other code can reach the request scope
     (event.context as Record<string, unknown>).__logtide = { scope: handle.scope, spanId: handle.spanId };
 
-    // A client that goes away may never reach afterResponse; end the span then
-    event.node.req.once('close', () => {
-      if (!event.node.res.writableFinished) finish(event, true);
+    // Nitro does not call afterResponse for a response produced from a thrown
+    // error, and a client that goes away never reaches it either. The response
+    // closing is the last word: end the span then if nothing did.
+    event.node.res.once('close', () => {
+      finish(event, !event.node.res.writableFinished, (event.context as Record<string, unknown>).__logtideError);
     });
   });
 
@@ -106,5 +109,3 @@ export default defineNitroPlugin((nitroApp) => {
   });
 });
 
-// Stub for runtimeConfig — Nuxt provides this globally
-declare function useRuntimeConfig(): Record<string, unknown>;

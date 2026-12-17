@@ -61,13 +61,24 @@ export function logtide(options: LogtideElysiaOptions) {
 
       finish(request, status, route);
     })
-    .onError(({ request, error, set, route }) => {
+    .onError(({ request, error, set, route, code }) => {
       const client = hub.getClient();
       if (!client) return;
 
       const handle = spanMap.get(request);
       if (handle) {
-        const status = typeof set?.status === 'number' ? set.status : 500;
+        // set.status still holds its default (200) when Elysia maps the error later
+        const errorStatus = (error as { status?: unknown })?.status;
+        const status =
+          typeof set?.status === 'number' && set.status >= 400
+            ? set.status
+            : typeof errorStatus === 'number' && errorStatus >= 400
+              ? errorStatus
+              : code === 'NOT_FOUND'
+                ? 404
+                : code === 'VALIDATION'
+                  ? 422
+                  : 500;
         handle.recordException(error);
         finish(request, status, route, error);
         client.captureError(error, {

@@ -140,6 +140,18 @@ describe('@logtide/express tracing contract', () => {
     expect(s.name).toBe('GET /boom');
   });
 
+  it('keeps the mount prefix when the response is written by a handler outside the router', async () => {
+    const get = await start((app) => {
+      const api = express.Router();
+      api.get('/boom/:id', (_q, _r, next) => next(new Error('x')));
+      app.use('/api', api);
+      app.use((_e: Error, _q: express.Request, r: express.Response, _n: express.NextFunction) => { r.status(500).send('err'); });
+    });
+    await get('/api/boom/1');
+    expect(transport.spans[0].name).toBe('GET /api/boom/:id');
+    expect(transport.spans[0].attributes['http.route']).toBe('/api/boom/:id');
+  });
+
   it('finishes the span when the client aborts the request', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });

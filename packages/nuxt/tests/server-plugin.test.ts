@@ -2,8 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { InternalLogEntry, Span } from '@logtide/types';
 
-vi.mock('h3', () => ({
+vi.mock('nitropack/runtime', () => ({
   defineNitroPlugin: (fn: unknown) => fn,
+  useRuntimeConfig: () => (globalThis as any).__rc,
+}));
+
+vi.mock('h3', () => ({
   getRequestURL: (event: any) => new URL(event.url),
   getRequestHeaders: (event: any) => event.headers,
   getRequestIP: () => '10.0.0.1',
@@ -33,7 +37,7 @@ describe('@logtide/nuxt server plugin tracing contract', () => {
     transport = createMockTransport();
     hooks = {};
     vi.resetModules();
-    (globalThis as any).useRuntimeConfig = () => ({ logtide: { dsn: 'https://lp_key@api.logtide.dev/proj', service: 'nuxt-test' } });
+    (globalThis as any).__rc = { logtide: { dsn: 'https://lp_key@api.logtide.dev/proj', service: 'nuxt-test' } };
     const real = await import('@logtide/core');
     // route the plugin's client at the mock transport
     const original = real.hub.init.bind(real.hub);
@@ -43,7 +47,7 @@ describe('@logtide/nuxt server plugin tracing contract', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    delete (globalThis as any).useRuntimeConfig;
+    delete (globalThis as any).__rc;
     await hub.close();
   });
 
@@ -78,11 +82,12 @@ describe('@logtide/nuxt server plugin tracing contract', () => {
     expect(transport.spans.map((s) => s.name)).toEqual(['GET', 'GET']);
   });
 
-  it('records an error as an exception event with ERROR status', async () => {
+  it('records an error as an exception event with ERROR status, also when afterResponse never fires', async () => {
     const e = makeEvent('/api/x', { matched: '/api/x', status: 500 });
     hooks.request(e);
     hooks.error(new TypeError('bad'), { event: e });
-    hooks.afterResponse(e);
+    e.node.res.writableFinished = true;
+    e.node.res.emit('close');
     const s = transport.spans[0];
     expect(s).toMatchObject({ status: 'error', statusMessage: 'bad', name: 'GET /api/x' });
     expect(s.attributes['http.status_code']).toBe(500);
@@ -107,7 +112,7 @@ describe('@logtide/nuxt server plugin tracing contract', () => {
   it('ends the span when the connection closes before the response', async () => {
     const e = makeEvent('/slow', { matched: '/slow' });
     hooks.request(e);
-    e.node.req.emit('close');
+    e.node.res.emit('close');
     expect(transport.spans).toHaveLength(1);
     expect(transport.spans[0].attributes['http.request.aborted']).toBe(true);
     hooks.afterResponse(e);

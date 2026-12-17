@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { logtideHandle, logtideHandleFetch } from '../src/server/index';
+import { logtideHandle, logtideHandleError, logtideHandleFetch } from '../src/server/index';
 import type { InternalLogEntry, Span } from '@logtide/types';
 
 function createMockTransport() {
@@ -62,6 +62,19 @@ describe('@logtide/sveltekit tracing contract', () => {
     const s = transport.spans[0];
     expect(s).toMatchObject({ status: 'error', statusMessage: 'broken', name: 'GET /x' });
     expect(s.events!.find((x) => x.name === 'exception')!.attributes).toMatchObject({ 'exception.type': 'TypeError' });
+  });
+
+  it('an error SvelteKit turns into a 500 response still lands on the span as an exception', async () => {
+    const e = ev('/api/fail', '/api/fail');
+    const onError = logtideHandleError();
+    const resolve = vi.fn().mockImplementation(async () => {
+      onError({ error: new RangeError('handled by kit'), event: e as any, status: 500, message: 'Internal Error' });
+      return new Response('Internal Error', { status: 500 });
+    });
+    await handler()({ event: e, resolve });
+    const s = transport.spans[0];
+    expect(s).toMatchObject({ status: 'error', statusMessage: 'handled by kit', name: 'GET /api/fail' });
+    expect(s.events!.find((x) => x.name === 'exception')!.attributes).toMatchObject({ 'exception.type': 'RangeError' });
   });
 
   it('parents on a valid traceparent, keeps tracestate, answers with the span id', async () => {

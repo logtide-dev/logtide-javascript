@@ -4,6 +4,7 @@ import {
   ConsoleIntegration,
   GlobalErrorIntegration,
   startServerSpan,
+  getServerSpan,
   traceHeadersFor,
 } from '@logtide/core';
 
@@ -106,6 +107,10 @@ export function logtideHandleError() {
     const scope = event
       ? (((event as Record<string, unknown>).locals as Record<string, unknown>)?.__logtideScope as ReturnType<typeof client.createScope> | undefined)
       : undefined;
+
+    // SvelteKit turns the error into a 500 response and resolve() returns it, so
+    // this is where the request span learns about the exception
+    getServerSpan(scope)?.recordException(error);
 
     // Extract route info
     const routeId = event?.route?.id ?? undefined;
