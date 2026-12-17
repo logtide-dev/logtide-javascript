@@ -10,7 +10,7 @@
     "@logtide/hono": "workspace:*",
     "@logtide/core": "workspace:*",
     "hono": "^4.13.3",
-    "@hono/node-server": "^1.19.15"
+    "@hono/node-server": "^2.1.13"
   },
   "devDependencies": {
     "logtide-mock-server": "workspace:*",
