@@ -1,11 +1,7 @@
-import type { Scope } from '@logtide/core';
-import { hub, generateTraceId, parseTraceparent, createTraceparent } from '@logtide/core';
+import type { ServerSpan } from '@logtide/core';
+import { hub, startServerSpan } from '@logtide/core';
 import Elysia, { ElysiaError, ElysiaStatus, HTTPError } from 'elysia-next';
-import {
-  breadcrumbsToEvents,
-  initializeLogtideElysia,
-  type LogtideElysiaOptions,
-} from './shared';
+import { initializeLogtideElysia, type LogtideElysiaOptions } from './shared';
 
 export type { LogtideElysiaOptions } from './shared';
 
@@ -86,14 +82,11 @@ export function logtide(options: LogtideElysiaOptions) {
   initializeLogtideElysia(options);
 
   type ActiveSpan = {
-    spanId: string;
-    scope: Scope;
-    traceId: string;
-    startTime: number;
-    method: string;
-    pathname: string;
+    handle: ServerSpan;
     finalized: boolean;
     errored: boolean;
+    error?: unknown;
+    route?: string;
     abortHandler?: () => void;
   };
 
@@ -112,31 +105,12 @@ export function logtide(options: LogtideElysiaOptions) {
         request.signal.removeEventListener('abort', ctx.abortHandler);
       }
 
-      const client = hub.getClient();
-      if (!client) return;
-
-      const { scope, spanId, startTime, method, pathname } = ctx;
-      const durationMs = Date.now() - startTime;
-
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${status} ${method} ${pathname}`,
-        level: aborted || ctx.errored || status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-        timestamp: Date.now(),
-        data: { status, duration_ms: durationMs, ...(aborted ? { aborted: true } : {}) },
-      });
-
-      const events = breadcrumbsToEvents(scope);
-      const spanStatus = aborted || ctx.errored || status >= 500 ? 'error' : 'ok';
-
-      client.finishSpan(spanId, spanStatus, {
-        extraAttributes: {
-          'http.status_code': status,
-          'duration_ms': durationMs,
-          ...(aborted ? { 'http.request.aborted': true } : {}),
-        },
-        events,
+      ctx.handle.finish({
+        status,
+        route: ctx.route,
+        aborted,
+        // an error was seen but the response may still be a 4xx the app chose
+        error: ctx.errored ? (ctx.error ?? new Error(`HTTP ${status}`)) : undefined,
       });
     } catch {
       // Swallowed: the span is already marked finalized, so nothing retries.
@@ -156,73 +130,18 @@ export function logtide(options: LogtideElysiaOptions) {
   function beginSpan(request: Request) {
     if (spanMap.has(request)) return;
 
-    const client = hub.getClient();
-    if (!client) return;
-
-    const traceparent = request.headers.get('traceparent');
-    let traceId: string;
-    let parentSpanId: string | undefined;
-
-    if (traceparent) {
-      const ctx = parseTraceparent(traceparent);
-      if (ctx) {
-        traceId = ctx.traceId;
-        parentSpanId = ctx.parentSpanId;
-      } else {
-        traceId = generateTraceId();
-      }
-    } else {
-      traceId = generateTraceId();
-    }
-
-    const scope = client.createScope(traceId);
     const url = new URL(request.url);
-    const method = request.method;
-    const pathname = url.pathname;
-    const userAgent = request.headers.get('user-agent');
-    const forwardedFor = request.headers.get('x-forwarded-for');
-    const queryString = url.search;
-
-    const startAttributes: Record<string, string | number | boolean | undefined> = {
-      'http.method': method,
-      'http.url': request.url,
-      'http.target': pathname,
-    };
-    if (userAgent) startAttributes['http.user_agent'] = userAgent;
-    if (forwardedFor) startAttributes['net.peer.ip'] = forwardedFor;
-    if (queryString) startAttributes['http.query_string'] = queryString;
-
-    const span = client.startSpan({
-      name: `${method} ${pathname}`,
-      traceId,
-      parentSpanId,
-      attributes: startAttributes,
+    const handle = startServerSpan({
+      method: request.method,
+      path: url.pathname,
+      url: request.url,
+      query: url.search || undefined,
+      headers: request.headers,
+      clientIp: request.headers.get('x-forwarded-for') ?? undefined,
     });
-    scope.spanId = span.spanId;
+    if (!handle) return;
 
-    const startTime = Date.now();
-    scope.addBreadcrumb({
-      type: 'http',
-      category: 'request',
-      message: `${method} ${pathname}`,
-      timestamp: Date.now(),
-      data: {
-        method,
-        url: request.url,
-        ...(userAgent ? { userAgent } : {}),
-      },
-    });
-
-    const ctx: ActiveSpan = {
-      spanId: span.spanId,
-      scope,
-      traceId,
-      startTime,
-      method,
-      pathname,
-      finalized: false,
-      errored: false,
-    };
+    const ctx: ActiveSpan = { handle, finalized: false, errored: false };
     ctx.abortHandler = () => finalizeRequest(request, 499, true);
 
     spanMap.set(request, ctx);
@@ -231,18 +150,37 @@ export function logtide(options: LogtideElysiaOptions) {
   }
 
   return new Elysia({ name: '@logtide/elysia/next' })
-    .error(({ request, error }) => {
+    // A handler ran, so a route matched: static routes have no `route`, but
+    // their path is the template.
+    .afterHandle((context: { request: Request; route?: string | null; path?: string }) => {
+      const ctx = spanMap.get(context.request);
+      if (ctx) ctx.route = context.route ?? context.path;
+    })
+    // Responses that skip afterHandle (status() results, early returns) end
+    // here. A static route reports no `route`, and its path is only a template
+    // when something matched: 404 and 405 mean nothing did.
+    .afterResponse((context: { request: Request; route?: string | null; path?: string; set?: { status?: unknown } }) => {
+      const ctx = spanMap.get(context.request);
+      if (!ctx || ctx.route) return;
+      const status = typeof context.set?.status === 'number' ? context.set.status : undefined;
+      ctx.route = context.route ?? (status === 404 || status === 405 ? undefined : context.path);
+    })
+    .error((context: { request: Request; error: unknown; route?: string | null; path?: string }) => {
+      const { request, error } = context;
       const client = hub.getClient();
       const ctx = spanMap.get(request);
       if (!client || !ctx || ctx.finalized || isExpectedClientStatus(error)) return;
 
-      if (ctx) {
-        ctx.errored = true;
-        client.captureError(error, {
-          'http.url': request.url,
-          'http.method': request.method,
-        }, ctx.scope);
-      }
+      // Dynamic routes report their template; a static route's path is its
+      // template, unless nothing matched at all.
+      ctx.route ??= context.route ?? (controlledStatus(error) === 404 ? undefined : context.path);
+      ctx.errored = true;
+      ctx.error = error;
+      ctx.handle.recordException(error);
+      client.captureError(error, {
+        'http.url': request.url,
+        'http.method': request.method,
+      }, ctx.handle.scope);
     })
     .wrap((next) => async (request, ...args) => {
       startRequest(request);
@@ -262,7 +200,7 @@ export function logtide(options: LogtideElysiaOptions) {
         }
 
         const tracedResponse = ctx
-          ? withTraceparent(response, createTraceparent(ctx.traceId, ctx.spanId, true))
+          ? withTraceparent(response, ctx.handle.traceparent)
           : response;
         finalizeRequest(request, response.status);
         return tracedResponse;
@@ -276,10 +214,12 @@ export function logtide(options: LogtideElysiaOptions) {
 
         if (ctx && !ctx.finalized) {
           ctx.errored = true;
+          ctx.error = error;
+          ctx.handle.recordException(error);
           hub.getClient()?.captureError(error, {
             'http.url': request.url,
             'http.method': request.method,
-          }, ctx.scope);
+          }, ctx.handle.scope);
         }
         finalizeRequest(request, 500);
         throw error;

@@ -53,7 +53,7 @@ describe('@logtide/elysia/next plugin', () => {
     expect(response.headers.get('traceparent')).toMatch(
       /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
     );
-    const spans = transport.spans.filter((span) => span.name.includes('/before-plugin'));
+    const spans = transport.spans.filter((span) => String(span.attributes['http.target']).includes('/before-plugin'));
     expect(spans).toHaveLength(1);
     expect(spans[0].status).toBe('ok');
     expect(spans[0].attributes['http.status_code']).toBe(200);
@@ -324,7 +324,7 @@ describe('@logtide/elysia/next plugin', () => {
       /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/
     );
     expect(transport.logs.some(log => log.level === 'error')).toBe(false);
-    const spans = transport.spans.filter(s => s.name.includes('/not-found-error'));
+    const spans = transport.spans.filter(s => String(s.attributes['http.target']).includes('/not-found-error'));
     expect(spans).toHaveLength(1);
     expect(spans[0].attributes['http.status_code']).toBe(404);
     expect(spans[0].status).toBe('ok');
@@ -342,7 +342,7 @@ describe('@logtide/elysia/next plugin', () => {
 
     expect(response.status).toBe(404);
     expect(transport.logs.some(log => log.level === 'error')).toBe(false);
-    const span = transport.spans.find(s => s.name.includes('/missing'));
+    const span = transport.spans.find(s => String(s.attributes['http.target']).includes('/missing'));
     expect(span?.attributes['http.status_code']).toBe(404);
     expect(span?.status).toBe('ok');
   });
@@ -382,7 +382,7 @@ describe('@logtide/elysia/next plugin', () => {
 
     expect(response.status).toBe(404);
     expect(transport.logs.some(log => log.level === 'error')).toBe(false);
-    const span = transport.spans.find(s => s.name.includes('/get-only'));
+    const span = transport.spans.find(s => String(s.attributes['http.target']).includes('/get-only'));
     expect(span?.attributes['http.status_code']).toBe(404);
     expect(span?.status).toBe('ok');
   });
@@ -724,7 +724,7 @@ describe('@logtide/elysia/next plugin', () => {
     await responsePromise;
 
     expect(transport.logs.some(log => log.level === 'error')).toBe(false);
-    const span = transport.spans.find((entry) => entry.name.includes('/abort-error'));
+    const span = transport.spans.find((entry) => String(entry.attributes['http.target']).includes('/abort-error'));
     expect(span?.attributes['http.status_code']).toBe(499);
     expect(span?.status).toBe('error');
   });
@@ -757,7 +757,7 @@ describe('@logtide/elysia/next plugin', () => {
     controller.abort();
     await responsePromise;
 
-    const spans = transport.spans.filter((span) => span.name.includes('/abort'));
+    const spans = transport.spans.filter((span) => String(span.attributes['http.target']).includes('/abort'));
     expect(spans).toHaveLength(1);
     expect(spans[0].status).toBe('error');
     expect(spans[0].attributes['http.request.aborted']).toBe(true);
