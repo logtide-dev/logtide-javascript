@@ -11,15 +11,15 @@
   "dependencies": {
     "@logtide/core": "workspace:*",
     "@logtide/sveltekit": "workspace:*",
-    "@sveltejs/adapter-auto": "^4.0.0",
-    "@sveltejs/kit": "^2.70.3",
-    "@sveltejs/vite-plugin-svelte": "^6.2.4",
-    "svelte": "^5.56.10",
-    "vite": "^8.2.2"
+    "@sveltejs/adapter-auto": "^10.0.0",
+    "@sveltejs/kit": "^3.5.3",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "svelte": "^5.61.1",
+    "vite": "^8.4.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.52.0",
     "logtide-mock-server": "workspace:*",
-    "typescript": "^5.7.0"
+    "typescript": "^6.0.3"
   }
 }
