@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import http, { type Server } from 'node:http';
 import { trace, context, SpanKind, propagation } from '@opentelemetry/api';
-import { hub } from '@logtide/core';
+import { hub, withoutTracing } from '@logtide/core';
 import type { InternalLogEntry } from '@logtide/types';
 import { configureTracing, TraceIdThresholdSampler, createSampler } from '../src/index';
 import { SamplingDecision } from '@opentelemetry/sdk-trace-base';
@@ -168,6 +168,16 @@ describe('log correlation', () => {
       span.end();
     });
     expect(logs[0].span_id).toBeUndefined();
+  });
+});
+
+describe('self tracing', () => {
+  it('spans started while the SDK exports are not recorded, so exports never trace themselves', async () => {
+    const provider = configureTracing({ apiUrl, apiKey: 'k', service: 's' });
+    const tracer = trace.getTracer('t');
+    expect(tracer.startSpan('normal').isRecording()).toBe(true);
+    expect(withoutTracing(() => tracer.startSpan('during export').isRecording())).toBe(false);
+    await provider.shutdown();
   });
 });
 

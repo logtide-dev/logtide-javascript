@@ -1,5 +1,10 @@
-import { trace, SpanStatusCode } from '@opentelemetry/api';
-import { registerActiveSpanProvider, type ActiveSpanContext } from '@logtide/core';
+import { trace, context, SpanStatusCode } from '@opentelemetry/api';
+import { suppressTracing } from '@opentelemetry/core';
+import {
+  registerActiveSpanProvider,
+  registerTracingSuppressor,
+  type ActiveSpanContext,
+} from '@logtide/core';
 
 /** The active OpenTelemetry span as the context LogTide logs and middleware read. */
 export function activeSpanContext(): ActiveSpanContext | undefined {
@@ -34,9 +39,15 @@ export function activeSpanContext(): ActiveSpanContext | undefined {
 /**
  * Make LogTide logs captured inside an OpenTelemetry span carry its trace id
  * and span id, and let the framework middleware use that span instead of
- * starting a second server span. Returns a function that removes it again.
+ * starting a second server span. It also keeps the SDK's own exports out of the
+ * traces (an HTTP instrumentation would otherwise trace every export, and the
+ * next export would carry that span). Returns a function that removes it again.
  */
 export function enableLogCorrelation(): () => void {
   registerActiveSpanProvider(activeSpanContext);
-  return () => registerActiveSpanProvider(null);
+  registerTracingSuppressor((fn) => context.with(suppressTracing(context.active()), fn));
+  return () => {
+    registerActiveSpanProvider(null);
+    registerTracingSuppressor(null);
+  };
 }

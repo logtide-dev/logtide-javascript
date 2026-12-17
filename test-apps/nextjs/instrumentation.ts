@@ -9,6 +9,8 @@ export async function register() {
     environment: 'test',
     batchSize: 1,
     flushInterval: 500,
+    // export the request spans Next.js itself produces
+    tracing: true,
   });
 }
 

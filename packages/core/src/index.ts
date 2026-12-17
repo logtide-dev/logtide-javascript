@@ -28,6 +28,8 @@ export { BreadcrumbBuffer } from './breadcrumb-buffer';
 export { startChildSpan, finishChildSpan, withSpan } from './child-span';
 export {
   registerActiveSpanProvider,
+  registerTracingSuppressor,
+  withoutTracing,
   getActiveSpanContext,
   type ActiveSpanContext,
   type ActiveSpanProvider,

@@ -227,3 +227,26 @@ describe('log correlation with an external active span', () => {
     }
   });
 });
+
+describe('exporting never traces itself', () => {
+  it('runs transport fetches inside the registered tracing suppressor', async () => {
+    const { registerTracingSuppressor } = await import('../src/active-span');
+    const { LogtideHttpTransport } = await import('../src/transport/logtide-http');
+    const { OtlpHttpTransport } = await import('../src/transport/otlp-http');
+    let depth = 0;
+    const seen: number[] = [];
+    registerTracingSuppressor((fn) => { depth++; try { return fn(); } finally { depth--; } });
+    const fetchMock = vi.fn().mockImplementation(async () => { seen.push(depth); return { ok: true }; });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await new LogtideHttpTransport({ apiUrl: 'http://x', apiKey: 'k' }).sendLogs([]);
+      await new OtlpHttpTransport({ apiUrl: 'http://x', apiKey: 'k' }, 's').sendSpans([
+        { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), name: 'n', status: 'ok', startTime: 1, endTime: 2, attributes: {} },
+      ]);
+      expect(seen).toEqual([1, 1]);
+    } finally {
+      registerTracingSuppressor(null);
+      vi.unstubAllGlobals();
+    }
+  });
+});

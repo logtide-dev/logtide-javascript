@@ -2,6 +2,7 @@ import type { InternalLogEntry, Span, SpanAttributes, SpanKind, Transport } from
 import type { DSN } from '@logtide/types';
 import { SDK_VERSION } from '../version';
 import { msToUnixNano } from '../utils/clock';
+import { withoutTracing } from '../active-span';
 
 type OtlpValue =
   | { stringValue: string }
@@ -153,14 +154,16 @@ export class OtlpHttpTransport implements Transport {
       release: this.release,
     });
 
-    const response = await fetch(`${this.dsn.apiUrl}/v1/otlp/traces`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': this.dsn.apiKey,
-      },
-      body: JSON.stringify(payload),
-    });
+    const response = await withoutTracing(() =>
+      fetch(`${this.dsn.apiUrl}/v1/otlp/traces`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': this.dsn.apiKey,
+        },
+        body: JSON.stringify(payload),
+      }),
+    );
 
     if (!response.ok) {
       const text = await response.text();
