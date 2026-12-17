@@ -250,3 +250,15 @@ describe('exporting never traces itself', () => {
     }
   });
 });
+
+describe('exception attributes for values that are not Error instances', () => {
+  it('uses the message and name of error-like objects, not their JSON', async () => {
+    const { exceptionAttributes, exceptionMessage } = await import('../src/utils/exception');
+    class HttpErrorResponse { name = 'HttpErrorResponse'; message = 'Http failure response: 503'; status = 503; headers = { a: 1 }; }
+    expect(exceptionMessage(new HttpErrorResponse())).toBe('Http failure response: 503');
+    expect(exceptionAttributes(new HttpErrorResponse())).toMatchObject({ 'exception.type': 'HttpErrorResponse', 'exception.message': 'Http failure response: 503' });
+    expect(exceptionAttributes('plain string')).toMatchObject({ 'exception.type': 'string', 'exception.message': 'plain string' });
+    expect(exceptionAttributes(null)).toMatchObject({ 'exception.type': 'null' });
+    expect(exceptionMessage({ code: 7 })).toBe('{"code":7}');
+  });
+});
