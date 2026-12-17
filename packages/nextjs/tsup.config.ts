@@ -10,5 +10,5 @@ export default defineConfig({
   dts: true,
   clean: true,
   sourcemap: true,
-  external: ['@logtide/core', '@logtide/types', 'next', 'react', 'react/jsx-runtime'],
+  external: ['@logtide/core', '@logtide/types', 'next', 'react', 'react/jsx-runtime', '@logtide/opentelemetry'],
 });

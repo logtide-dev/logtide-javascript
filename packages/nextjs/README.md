@@ -19,7 +19,7 @@
 
 ## Features
 
-- **Server-side request tracing** with automatic span creation
+- **Server-side request tracing**: export the spans Next.js itself produces (`tracing: true`), or start spans by hand with `instrumentRequest`
 - **Error capture** via Next.js `onRequestError` hook
 - **Client-side error boundary** for React components
 - **Navigation tracking** as breadcrumbs
@@ -112,6 +112,19 @@ await registerLogtide({
 });
 ```
 
+`registerLogtide` does not start request spans on its own. For request tracing, pass `tracing: true`:
+
+```typescript
+await registerLogtide({
+  dsn: 'https://lp_key@host',
+  service: 'my-app',
+  tracesSampleRate: 0.25,
+  tracing: true,
+});
+```
+
+Next.js has built-in OpenTelemetry instrumentation: once a tracer provider is registered it emits one server span per request (named `GET /users/[id]`) plus render and `fetch` spans. `tracing: true` registers the LogTide provider from [`@logtide/opentelemetry`](../opentelemetry) so those spans are exported to LogTide, and logs written during a request carry the trace id and span id. It needs `npm install @logtide/opentelemetry @opentelemetry/api`, only runs on the Node.js runtime, and logs a warning instead of failing when the package is missing. If your bundler complains about the Node.js-only dependencies, add `@logtide/opentelemetry` and `@opentelemetry/api` to `serverExternalPackages` in `next.config`.
+
 ### `captureRequestError(error, request, context)`
 
 Next.js `onRequestError` handler. Automatically captures errors with route context, HTTP metadata, and breadcrumbs.
@@ -130,7 +143,7 @@ Captured metadata includes:
 
 ### `instrumentRequest(request)`
 
-Manually instrument a server-side request (creates a span and scope):
+Manually instrument a request you handle yourself, for example in a custom server (creates a server span and a scope). A valid inbound `traceparent` becomes the parent and its sampled flag is followed.
 
 ```typescript
 import { instrumentRequest, finishRequest } from '@logtide/nextjs/server';
@@ -143,12 +156,12 @@ const result = instrumentRequest({
 
 // ... handle request ...
 
-finishRequest(result!.spanId, 200);
+finishRequest(result!.spanId, 200, result!.scope, result!.startTime, '/api/data');
 ```
 
-### `finishRequest(spanId, statusCode)`
+### `finishRequest(spanId, statusCode, scope, startTime, route?, options?)`
 
-Finish a request span. Marks as `error` for 5xx status codes, `ok` otherwise.
+Finish a request span. Marks as `error` for 5xx status codes, `ok` otherwise. `route` is the route template (`/users/[id]`): it becomes `http.route` and the span name (`GET /users/[id]`); without it the name is just the method. `options.error` records an error that escaped the request as an `exception` event.
 
 ---
 
