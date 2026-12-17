@@ -10,12 +10,16 @@ function randomHex(length: number): string {
   return result;
 }
 
-/** Generate a W3C-compatible 32-hex-char trace ID. */
+/** Generate a W3C-compatible 32-hex-char trace ID (never all zeros). */
 export function generateTraceId(): string {
-  return randomHex(16);
+  let id = randomHex(16);
+  while (/^0+$/.test(id)) id = randomHex(16);
+  return id;
 }
 
-/** Generate a W3C-compatible 16-hex-char span ID. */
+/** Generate a W3C-compatible 16-hex-char span ID (never all zeros). */
 export function generateSpanId(): string {
-  return randomHex(8);
+  let id = randomHex(8);
+  while (/^0+$/.test(id)) id = randomHex(8);
+  return id;
 }

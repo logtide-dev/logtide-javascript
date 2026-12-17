@@ -1,32 +1,64 @@
-import type { InternalLogEntry, Span, Transport } from '@logtide/types';
+import type { InternalLogEntry, Span, SpanAttributes, SpanKind, Transport } from '@logtide/types';
 import type { DSN } from '@logtide/types';
+import { SDK_VERSION } from '../version';
+import { msToUnixNano } from '../utils/clock';
 
-function serializeAttrValue(
-  value: string | number | boolean,
-): { stringValue: string } | { intValue: string } | { boolValue: boolean } {
-  if (typeof value === 'number') return { intValue: String(value) };
-  if (typeof value === 'boolean') return { boolValue: value };
-  return { stringValue: value };
+type OtlpValue =
+  | { stringValue: string }
+  | { intValue: string }
+  | { doubleValue: number }
+  | { boolValue: boolean }
+  | { arrayValue: { values: OtlpValue[] } };
+
+interface OtlpKeyValue {
+  key: string;
+  value: OtlpValue;
 }
 
-function serializeAttrs(
-  attrs: Record<string, string | number | boolean | undefined>,
-): { key: string; value: ReturnType<typeof serializeAttrValue> }[] {
-  return (Object.entries(attrs) as [string, string | number | boolean | undefined][])
-    .filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
-    .map(([key, value]) => ({ key, value: serializeAttrValue(value) }));
+const KIND_CODES: Record<SpanKind, number> = {
+  internal: 1,
+  server: 2,
+  client: 3,
+  producer: 4,
+  consumer: 5,
+};
+
+function serializeValue(value: unknown): OtlpValue | undefined {
+  if (typeof value === 'string') return { stringValue: value };
+  if (typeof value === 'boolean') return { boolValue: value };
+  if (typeof value === 'number') {
+    if (Number.isSafeInteger(value)) return { intValue: String(value) };
+    // JSON cannot carry NaN or Infinity as numbers
+    if (!Number.isFinite(value)) return { stringValue: String(value) };
+    return { doubleValue: value };
+  }
+  if (Array.isArray(value)) {
+    const values = value.map(serializeValue).filter((v): v is OtlpValue => v !== undefined);
+    return { arrayValue: { values } };
+  }
+  return undefined;
+}
+
+function serializeAttrs(attrs: SpanAttributes | undefined): OtlpKeyValue[] {
+  const out: OtlpKeyValue[] = [];
+  if (!attrs) return out;
+  for (const [key, raw] of Object.entries(attrs)) {
+    const value = serializeValue(raw);
+    if (value) out.push({ key, value });
+  }
+  return out;
 }
 
 /**
  * Convert internal spans to OTLP JSON trace format.
  * Follows the OpenTelemetry Protocol (OTLP/HTTP) JSON specification.
  */
-function toOtlpTracePayload(
+export function toOtlpTracePayload(
   spans: Span[],
   serviceName: string,
   options?: { environment?: string; release?: string },
 ) {
-  const resourceAttributes: { key: string; value: { stringValue: string } }[] = [
+  const resourceAttributes: OtlpKeyValue[] = [
     { key: 'service.name', value: { stringValue: serviceName } },
   ];
 
@@ -52,25 +84,40 @@ function toOtlpTracePayload(
         },
         scopeSpans: [
           {
-            scope: { name: '@logtide/core', version: '0.1.0' },
-            spans: spans.map((s) => ({
-              traceId: s.traceId,
-              spanId: s.spanId,
-              parentSpanId: s.parentSpanId || '',
-              name: s.name,
-              kind: 2, // SPAN_KIND_SERVER
-              startTimeUnixNano: String(s.startTime * 1_000_000),
-              endTimeUnixNano: String((s.endTime ?? s.startTime) * 1_000_000),
-              attributes: serializeAttrs(s.attributes),
-              status: {
+            scope: { name: '@logtide/core', version: SDK_VERSION },
+            spans: spans.map((s) => {
+              const end = Math.max(s.endTime ?? s.startTime, s.startTime);
+              const status: { code: number; message?: string } = {
                 code: s.status === 'error' ? 2 : s.status === 'ok' ? 1 : 0,
-              },
-              events: (s.events ?? []).map((e) => ({
-                name: e.name,
-                timeUnixNano: String(e.timestamp * 1_000_000),
-                attributes: serializeAttrs(e.attributes ?? {}),
-              })),
-            })),
+              };
+              if (s.statusMessage && s.status === 'error') status.message = s.statusMessage;
+              return {
+                traceId: s.traceId,
+                spanId: s.spanId,
+                ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}),
+                ...(s.traceState ? { traceState: s.traceState } : {}),
+                name: s.name,
+                kind: KIND_CODES[s.kind ?? 'internal'] ?? 1,
+                startTimeUnixNano: msToUnixNano(s.startTime),
+                endTimeUnixNano: msToUnixNano(end),
+                attributes: serializeAttrs(s.attributes),
+                status,
+                events: (s.events ?? []).map((e) => ({
+                  name: e.name,
+                  timeUnixNano: msToUnixNano(e.timestamp),
+                  attributes: serializeAttrs(e.attributes),
+                })),
+                ...(s.links && s.links.length > 0
+                  ? {
+                      links: s.links.map((l) => ({
+                        traceId: l.traceId,
+                        spanId: l.spanId,
+                        attributes: serializeAttrs(l.attributes),
+                      })),
+                    }
+                  : {}),
+              };
+            }),
           },
         ],
       },
@@ -97,9 +144,11 @@ export class OtlpHttpTransport implements Transport {
   }
 
   async sendSpans(spans: Span[]): Promise<void> {
-    if (spans.length === 0) return;
+    // Spans of an unsampled trace only exist to propagate ids; never export them.
+    const exportable = spans.filter((s) => s.sampled !== false);
+    if (exportable.length === 0) return;
 
-    const payload = toOtlpTracePayload(spans, this.serviceName, {
+    const payload = toOtlpTracePayload(exportable, this.serviceName, {
       environment: this.environment,
       release: this.release,
     });
