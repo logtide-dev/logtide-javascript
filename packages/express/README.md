@@ -162,7 +162,7 @@ app.use((err, req, res, next) => {
 ## Exports
 
 ```typescript
-import { logtide } from '@logtide/express';
+import { logtide, logtideErrorHandler } from '@logtide/express';
 import type { LogtideExpressOptions } from '@logtide/express';
 ```
 
