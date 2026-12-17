@@ -263,6 +263,31 @@ describe('@logtide/sveltekit', () => {
       expect(transport.logs[0].metadata?.['http.status']).toBeUndefined();
     });
 
+    // SvelteKit 3 passes every error with a `kind` and no status or message
+    it.each([
+      ['a 404 from SvelteKit', 'framework', { status: 404, message: 'Not Found' }],
+      ['an error() thrown by the app', 'app', { status: 403, message: 'Forbidden' }],
+      ['an error(503) thrown by the app', 'app', { status: 503, message: 'Down' }],
+      ['invalid remote function input', 'validation', { status: 400, message: 'Bad Request' }],
+    ])('should not capture %s on SvelteKit 3', (_name, kind, error) => {
+      logtideHandle({ dsn: 'https://lp_key@api.logtide.dev/proj', service: 'sveltekit-test', transport });
+
+      logtideHandleError()({ kind, error });
+
+      expect(transport.logs).toHaveLength(0);
+    });
+
+    it('should capture an unknown error on SvelteKit 3 with status 500', () => {
+      logtideHandle({ dsn: 'https://lp_key@api.logtide.dev/proj', service: 'sveltekit-test', transport });
+
+      logtideHandleError()({ kind: 'unknown', error: new Error('kaput') });
+
+      expect(transport.logs).toHaveLength(1);
+      expect(transport.logs[0].message).toBe('kaput');
+      expect(transport.logs[0].metadata?.['http.status_code']).toBe(500);
+      expect(transport.logs[0].metadata?.['error.message']).toBe('Internal Error');
+    });
+
     it('should include route id when event has route', () => {
       logtideHandle({
         dsn: 'https://lp_key@api.logtide.dev/proj',
