@@ -183,7 +183,14 @@ export class ServerSpan {
 
   /** Remember an error that escaped the request; it is recorded when the span finishes. */
   recordException(error: unknown): void {
-    if (error !== undefined && this.pendingError === undefined) this.pendingError = error;
+    if (error === undefined || this.pendingError !== undefined) return;
+    this.pendingError = error;
+    // An external span is usually still open now and often ended by finish time
+    try {
+      this.externalSpan?.recordException?.(error);
+    } catch {
+      // the external tracer must not break the request
+    }
   }
 
   /** Finish the span. Safe to call more than once; only the first call counts. */
@@ -203,6 +210,7 @@ export class ServerSpan {
 
     const { method, path } = this.init;
     const status = opts.status;
+    if (opts.error !== undefined) this.recordException(opts.error);
     const durationMs = Math.round(nowMs() - this.startTime);
     const error = opts.error ?? this.pendingError;
     const failed = status >= 500 || opts.aborted === true || error !== undefined;
@@ -270,7 +278,6 @@ export class ServerSpan {
     try {
       ext.setAttributes?.(flat);
       if (route) ext.updateName?.(name);
-      if (error !== undefined) ext.recordException?.(error);
       if (failed) {
         ext.setStatus?.('error', error !== undefined ? exceptionMessage(error) : failureMessage(status));
       }
