@@ -94,6 +94,21 @@ export function breadcrumbsToEvents(breadcrumbs: Breadcrumb[] | Scope): SpanEven
   }));
 }
 
+const ID_SEGMENT =
+  /^(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}|[0-9a-fA-F]{16,})$/;
+
+/**
+ * Replace the segments of a mount prefix that are clearly an id (all digits,
+ * UUID, ULID, ObjectId, 16+ hex digits) with `:id`. For frameworks that only
+ * expose the matched value of a parametrised mount path, never its template.
+ */
+export function maskIdSegments(prefix: string): string {
+  return prefix
+    .split('/')
+    .map((segment) => (ID_SEGMENT.test(segment) ? ':id' : segment))
+    .join('/');
+}
+
 /** Join a router mount prefix and a route path into one route template. */
 export function joinRoutePath(prefix: string | undefined, path: string | undefined): string {
   const base = (prefix ?? '').replace(/\/+$/, '');
@@ -176,7 +191,10 @@ export class ServerSpan {
     return createTraceparent(this.traceId, this.spanId, this.sampled);
   }
 
-  /** Remember the route template; it is applied when the span finishes. */
+  /**
+   * Set the route template by hand, for example from a handler behind a router
+   * mounted on a path with params. It wins over the route the framework reports.
+   */
   setRoute(route: string | undefined | null): void {
     if (route) this.route = route;
   }
@@ -213,8 +231,9 @@ export class ServerSpan {
     if (opts.error !== undefined) this.recordException(opts.error);
     const durationMs = Math.round(nowMs() - this.startTime);
     const error = opts.error ?? this.pendingError;
-    const failed = status >= 500 || opts.aborted === true || error !== undefined;
-    const route = opts.route || this.route;
+    // The final status decides: an error that ends in a 4xx, or a client that went away, is not a failure
+    const failed = status >= 500;
+    const route = this.route || opts.route;
     const name = route ? `${method} ${route}` : method;
 
     this.scope.addBreadcrumb({
@@ -237,12 +256,13 @@ export class ServerSpan {
     if (this.externalSpan) {
       this.annotateExternal(this.externalSpan, name, route, extraAttributes, error, failed, status);
     } else {
+      if (error !== undefined && !failed) client.recordException(this.spanId, error);
       client.finishSpan(this.spanId, failed ? 'error' : 'ok', {
         name,
         extraAttributes,
         events: this.sampled ? breadcrumbsToEvents(this.scope) : undefined,
-        exception: error,
-        statusMessage: error === undefined && failed ? failureMessage(status, opts.aborted) : undefined,
+        exception: failed ? error : undefined,
+        statusMessage: error === undefined && failed ? failureMessage(status) : undefined,
       });
     }
 
@@ -287,8 +307,8 @@ export class ServerSpan {
   }
 }
 
-function failureMessage(status: number, aborted?: boolean): string {
-  return aborted ? 'request aborted by the client' : `HTTP ${status}`;
+function failureMessage(status: number): string {
+  return `HTTP ${status}`;
 }
 
 /**

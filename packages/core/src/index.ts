@@ -42,6 +42,7 @@ export {
   traceHeadersFor,
   breadcrumbsToEvents,
   joinRoutePath,
+  maskIdSegments,
   getServerSpan,
   ServerSpan,
   type ServerSpanInit,

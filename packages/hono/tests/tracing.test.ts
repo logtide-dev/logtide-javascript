@@ -93,6 +93,15 @@ describe('@logtide/hono tracing contract', () => {
     expect(transport.spans[1].traceId).not.toBe(T);
   });
 
+  it('an HTTPException(403) keeps the exception event but is not an ERROR', async () => {
+    const { HTTPException } = await import('hono/http-exception');
+    const a = app((h) => h.get('/forbidden', () => { throw new HTTPException(403, { message: 'no' }); }));
+    const res = await a.request('/forbidden');
+    expect(res.status).toBe(403);
+    expect(transport.spans[0].status).toBe('ok');
+    expect(transport.spans[0].events!.some((e) => e.name === 'exception')).toBe(true);
+  });
+
   it('keeps 4xx ok and 5xx error', async () => {
     const a = app((h) => {
       h.get('/four', (c) => c.text('x', 404));

@@ -168,8 +168,51 @@ describe('@logtide/express tracing contract', () => {
     release();
     expect(transport.spans).toHaveLength(1);
     expect(transport.spans[0].attributes['http.request.aborted']).toBe(true);
-    expect(transport.spans[0].status).toBe('error');
+    expect(transport.spans[0].status).toBe('ok');
+    expect(transport.spans[0].attributes['http.status_code']).toBe(499);
     expect(transport.spans[0].name).toBe('GET /slow');
+  });
+
+  it('an event stream that ends with the client closing reports the real status, not an error', async () => {
+    await start((app) => app.get('/events', (_q, r) => {
+      r.writeHead(200, { 'content-type': 'text/event-stream' });
+      r.write('data: hi\n\n');
+    }));
+    const port = (server.address() as { port: number }).port;
+    const req = httpRequest({ host: '127.0.0.1', port, path: '/events' }, (res) => { res.on('data', () => { req.destroy(); }); });
+    req.on('error', () => {});
+    req.end();
+    await new Promise((r) => setTimeout(r, 200));
+    const s = transport.spans[0];
+    expect(s.attributes['http.status_code']).toBe(200);
+    expect(s.attributes['http.request.aborted']).toBe(true);
+    expect(s.status).toBe('ok');
+  });
+
+  it('an error that ends in a 4xx keeps the exception event but is not an ERROR', async () => {
+    const get = await start((app) => {
+      app.get('/nf', (_q, _r, next) => next(Object.assign(new Error('gone'), { status: 404 })));
+      app.use(logtideErrorHandler());
+      app.use((e: any, _q: express.Request, r: express.Response, _n: express.NextFunction) => { r.status(e.status ?? 500).send('x'); });
+    });
+    await get('/nf');
+    const s = transport.spans[0];
+    expect(s.status).toBe('ok');
+    expect(s.events!.some((e) => e.name === 'exception')).toBe(true);
+  });
+
+  it('masks id-like values of a parametrised mount path and lets a handler set the route', async () => {
+    const { getServerSpan } = await import('@logtide/core');
+    const get = await start((app) => {
+      const r = express.Router({ mergeParams: true });
+      r.get('/items/:id', (_q, res) => res.send('ok'));
+      r.get('/custom', (q, res) => { getServerSpan((q as any).logtideScope)?.setRoute('/orgs/:orgId/custom'); res.send('ok'); });
+      r.get('/team/:name', (_q, res) => res.send('ok'));
+      app.use('/orgs/:orgId', r);
+    });
+    await get('/orgs/12345/items/9');
+    await get('/orgs/12345/custom');
+    expect(transport.spans.map((s) => s.name)).toEqual(['GET /orgs/:id/items/:id', 'GET /orgs/:orgId/custom']);
   });
 
   it('keeps 4xx as ok and 5xx as error', async () => {

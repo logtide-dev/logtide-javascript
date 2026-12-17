@@ -91,7 +91,7 @@ export const logtide = fp(
       reply.raw.once('close', () => {
         if (handle.finished) return;
         handle.finish({
-          status: 499,
+          status: reply.raw.headersSent ? reply.raw.statusCode : 499,
           aborted: true,
           route: routeTemplate(request),
         });

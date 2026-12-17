@@ -117,7 +117,18 @@ describe('@logtide/fastify tracing contract', () => {
     release();
     expect(transport.spans).toHaveLength(1);
     expect(transport.spans[0].attributes['http.request.aborted']).toBe(true);
+    expect(transport.spans[0].status).toBe('ok');
+    expect(transport.spans[0].attributes['http.status_code']).toBe(499);
     expect(transport.spans[0].name).toBe('GET /slow');
+  });
+
+  it('a validation error answered with 400 keeps the exception event but is not an ERROR', async () => {
+    const a = await build();
+    a.post('/v', { schema: { body: { type: 'object', required: ['id'], properties: { id: { type: 'number' } } } } }, async () => 'ok');
+    const res = await a.inject({ method: 'POST', url: '/v', payload: { id: 'x' } });
+    expect(res.statusCode).toBe(400);
+    expect(transport.spans[0].status).toBe('ok');
+    expect(transport.spans[0].events!.some((e) => e.name === 'exception')).toBe(true);
   });
 
   it('keeps 4xx ok and 5xx error', async () => {

@@ -8,6 +8,7 @@ import {
   startServerSpan,
   getServerSpan,
   joinRoutePath,
+  maskIdSegments,
 } from '@logtide/core';
 
 export interface LogtideExpressOptions extends ClientOptions {
@@ -37,7 +38,7 @@ const SENSITIVE_HEADERS = new Set([
 function routeTemplate(req: Request): string | undefined {
   const path = req.route?.path as unknown;
   if (typeof path !== 'string') return undefined;
-  return joinRoutePath(req.baseUrl, path);
+  return joinRoutePath(maskIdSegments(req.baseUrl), path);
 }
 
 /**
@@ -100,7 +101,7 @@ export function logtide(options: LogtideExpressOptions) {
       set: (value: unknown) => {
         currentRoute = value;
         const path = (value as { path?: unknown } | undefined)?.path;
-        if (typeof path === 'string') matchedRoute = joinRoutePath(req.baseUrl, path);
+        if (typeof path === 'string') matchedRoute = joinRoutePath(maskIdSegments(req.baseUrl), path);
       },
     });
 
@@ -115,7 +116,9 @@ export function logtide(options: LogtideExpressOptions) {
     // connection closes before it did (client abort).
     const complete = (aborted: boolean) => {
       if (handle.finished) return;
-      const status = aborted ? 499 : res.statusCode;
+      // An aborted response that had already started keeps its real status (200 for a stream);
+      // 499 only when nothing was sent
+      const status = aborted && !res.headersSent ? 499 : res.statusCode;
 
       const extraAttributes: SpanAttributes = {};
 

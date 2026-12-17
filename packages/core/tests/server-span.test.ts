@@ -7,6 +7,7 @@ import {
   traceHeadersFor,
   breadcrumbsToEvents,
   joinRoutePath,
+  maskIdSegments,
 } from '../src/server-span';
 import type { Transport, Span, InternalLogEntry } from '@logtide/types';
 
@@ -171,10 +172,25 @@ describe('startServerSpan', () => {
     expect(spans[0].status).toBe('ok');
   });
 
-  it('an aborted request ends the span as an error with the aborted attribute', () => {
+  it('an error that ends in a 4xx keeps the exception event but is not an ERROR', () => {
+    const s = startServerSpan(req())!;
+    s.finish({ status: 404, error: new Error('not found') });
+    expect(spans[0].status).toBe('ok');
+    expect(spans[0].statusMessage).toBeUndefined();
+    expect(spans[0].events!.some((e) => e.name === 'exception')).toBe(true);
+  });
+
+  it('a manually set route wins over the one the framework reports', () => {
+    const s = startServerSpan(req())!;
+    s.setRoute('/orgs/:orgId/items/:id');
+    s.finish({ status: 200, route: '/orgs/7/items/:id' });
+    expect(spans[0].name).toBe('GET /orgs/:orgId/items/:id');
+  });
+
+  it('an aborted request is not an error and keeps the aborted attribute', () => {
     const s = startServerSpan(req())!;
     s.finish({ status: 499, aborted: true });
-    expect(spans[0].status).toBe('error');
+    expect(spans[0].status).toBe('ok');
     expect(spans[0].attributes['http.request.aborted']).toBe(true);
   });
 
@@ -234,6 +250,13 @@ describe('traceHeadersFor', () => {
 });
 
 describe('helpers', () => {
+  it('masks id-like segments in a mount prefix only', () => {
+    expect(maskIdSegments('/orgs/123/teams/550e8400-e29b-41d4-a716-446655440000')).toBe('/orgs/:id/teams/:id');
+    expect(maskIdSegments('/x/507f1f77bcf86cd799439011/y/01ARZ3NDEKTSV4RRFFQ69G5FAV/z/0123456789abcdef')).toBe('/x/:id/y/:id/z/:id');
+    expect(maskIdSegments('/api/v1/orgs/:orgId')).toBe('/api/v1/orgs/:orgId');
+    expect(maskIdSegments('/api/users')).toBe('/api/users');
+  });
+
   it('joins mount prefixes and route paths', () => {
     expect(joinRoutePath('/api', '/users/:id')).toBe('/api/users/:id');
     expect(joinRoutePath('/api/', '/')).toBe('/api');

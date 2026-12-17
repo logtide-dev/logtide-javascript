@@ -58,7 +58,7 @@ export default defineNitroPlugin((nitroApp) => {
     const handle = spans.get(event);
     if (!handle || handle.finished) return;
     handle.finish({
-      status: aborted ? 499 : event.node.res.statusCode || 200,
+      status: aborted && !event.node.res.headersSent ? 499 : event.node.res.statusCode || 200,
       route: routeTemplate(event),
       aborted,
       error,

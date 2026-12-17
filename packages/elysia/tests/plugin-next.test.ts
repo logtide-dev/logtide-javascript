@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import Elysia, { NotFound, status, t } from 'elysia-next';
 import { logtide } from '../src/plugin-next';
 import { createMockTransport } from './helpers';
@@ -6,6 +6,19 @@ import { createMockTransport } from './helpers';
 describe('@logtide/elysia/next plugin', () => {
   let transport: ReturnType<typeof createMockTransport>;
   let hub: typeof import('@logtide/core').hub;
+
+  // The first route with a schema loads and compiles the validation machinery
+  // lazily (seconds when the machine is busy running other packages' tests).
+  // Pay for it once here, with a generous timeout, instead of inside a test.
+  beforeAll(async () => {
+    await new Elysia()
+      .post('/warmup', { body: t.Object({ id: t.Number() }) }, () => 'ok')
+      .handle(new Request('http://localhost/warmup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: 1 }),
+      }));
+  }, 60_000);
 
   beforeEach(async () => {
     const core = await import('@logtide/core');
@@ -522,7 +535,7 @@ describe('@logtide/elysia/next plugin', () => {
     expect(spans[0].status).toBe('error');
   });
 
-  it('should keep error spans when a later error hook maps the response', async () => {
+  it('should keep the exception when a later error hook maps the response to a 4xx, without an error status', async () => {
     const app = new Elysia()
       .use(logtide({
         dsn: 'https://lp_key@api.logtide.dev/proj',
@@ -543,7 +556,8 @@ describe('@logtide/elysia/next plugin', () => {
     const spans = transport.spans.filter(s => s.name.includes('/mapped-error'));
     expect(spans).toHaveLength(1);
     expect(spans[0].attributes['http.status_code']).toBe(418);
-    expect(spans[0].status).toBe('error');
+    expect(spans[0].status).toBe('ok');
+    expect(spans[0].events!.some(e => e.name === 'exception')).toBe(true);
   });
 
   it('should inject traceparent into the response', async () => {
@@ -726,7 +740,8 @@ describe('@logtide/elysia/next plugin', () => {
     expect(transport.logs.some(log => log.level === 'error')).toBe(false);
     const span = transport.spans.find((entry) => String(entry.attributes['http.target']).includes('/abort-error'));
     expect(span?.attributes['http.status_code']).toBe(499);
-    expect(span?.status).toBe('error');
+    // a client that went away is not a server failure
+    expect(span?.status).toBe('ok');
   });
 
   it('should finish exactly one span when the client aborts', async () => {
@@ -759,7 +774,7 @@ describe('@logtide/elysia/next plugin', () => {
 
     const spans = transport.spans.filter((span) => String(span.attributes['http.target']).includes('/abort'));
     expect(spans).toHaveLength(1);
-    expect(spans[0].status).toBe('error');
+    expect(spans[0].status).toBe('ok');
     expect(spans[0].attributes['http.request.aborted']).toBe(true);
   });
 });
