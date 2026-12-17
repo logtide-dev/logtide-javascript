@@ -122,7 +122,7 @@ await client.close();
 | `transport` | `Transport` | — | Custom transport (overrides default) |
 | `integrations` | `Integration[]` | — | Integrations to install |
 | `maxBreadcrumbs` | `number` | `100` | Max breadcrumbs to keep |
-| `tracesSampleRate` | `number` | `1.0` | Sample rate for traces (0.0 to 1.0) |
+| `tracesSampleRate` | `number` | `1.0` | Fraction of traces to keep (0.0 to 1.0). Applied once per trace, at the root, by trace id; children and requests with an inbound `traceparent` follow their parent |
 
 ---
 
@@ -137,21 +137,51 @@ const client = hub.getClient()!;
 const ctx = parseTraceparent('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
 // => { traceId: '4bf92f...', parentSpanId: '00f067...', sampled: true }
 
-// Start a span
+// Start a span (kind defaults to 'internal'; links are optional)
 const span = client.startSpan({
-  name: 'GET /api/users',
+  name: 'GET /api/users/:id',
+  kind: 'server',
   traceId: ctx?.traceId ?? generateTraceId(),
   parentSpanId: ctx?.parentSpanId,
+  sampled: ctx?.sampled,
   attributes: { 'http.method': 'GET' },
+  links: [{ traceId: '...', spanId: '...', attributes: { reason: 'retry' } }],
 });
 
-// Finish the span
-client.finishSpan(span.spanId, 'ok');
+// While it is open
+client.setSpanAttribute(span.spanId, 'user.plan', 'pro');
+client.addSpanEvent(span.spanId, 'cache.miss', { key: 'user:42' });
+client.recordException(span.spanId, new Error('upstream timeout'));
 
-// Create traceparent header for outgoing requests
-const header = createTraceparent(span.traceId, span.spanId, true);
+// Finish the span. `exception` records the error and sets the status to error with its message
+client.finishSpan(span.spanId, 'ok', { name: 'GET /api/users/:id', extraAttributes: { 'http.status_code': 200 } });
+
+// Create traceparent header for outgoing requests (the active span id and its real sampled flag)
+const header = createTraceparent(span.traceId, span.spanId, span.sampled !== false);
 // => '00-4bf92f...-abcdef...-01'
 ```
+
+Spans of a trace that is not sampled still get real ids, so they can be propagated and logs stay correlated, but they are never exported. A root is kept when the last 14 hex digits of its trace id, read as an integer, are at least `ceil((1 - rate) * 2^56)`; with a rate between 0 and 1 the exported spans carry `traceState: "ot=th:<threshold>"` so LogTide scales counts back up.
+
+### Child spans and `withSpan`
+
+```typescript
+import { withSpan, startChildSpan, finishChildSpan } from '@logtide/core';
+
+const rows = await withSpan('db.query', scope, async (span) => {
+  return db.query('select 1');
+}, { kind: 'client', attributes: { 'db.system': 'postgresql' } });
+```
+
+`withSpan` makes the span the scope's active span while the function runs (logs carry its id), records an error thrown or rejected by the function, and restores the previous active span afterwards. `startChildSpan(name, scope, attributes?, { kind, links })` and `finishChildSpan(spanId, status?, options?)` do the same by hand without changing the active span, which suits parallel work.
+
+### Writing an HTTP server integration
+
+`startServerSpan()` is what the framework packages use: it reads `traceparent`/`tracestate`, starts the server span, and returns a handle with `traceparent` for the response, `setRoute()`, `recordException()` and `finish({ status, route, error, aborted })`. `finish` names the span `{METHOD} {route}`, marks 5xx and escaped errors as `error`, turns breadcrumbs into events, and is safe to call twice. `traceHeadersFor(scope)` returns the headers for an outgoing request, and `httpClientSpanName(method, url)` names client spans (`GET api.example.com`).
+
+### OpenTelemetry
+
+`registerActiveSpanProvider(fn)` lets another tracer say which span is active: logs captured inside it carry its trace id and span id, and the framework middleware uses it instead of starting a second server span. `@logtide/opentelemetry` registers one for OpenTelemetry; core itself has no OpenTelemetry dependency.
 
 ---
 
@@ -192,6 +222,9 @@ hub.init({
 ```typescript
 // Core classes
 export { LogtideClient, hub, Scope, SpanManager, BreadcrumbBuffer } from '@logtide/core';
+export { startChildSpan, finishChildSpan, withSpan } from '@logtide/core';
+export { startServerSpan, extractInboundContext, traceHeadersFor, httpClientSpanName } from '@logtide/core';
+export { registerActiveSpanProvider, getActiveSpanContext } from '@logtide/core';
 
 // DSN
 export { parseDSN } from '@logtide/core';

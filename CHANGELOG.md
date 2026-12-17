@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
+Spans now follow the OTLP/JSON and trace explorer contract of LogTide 1.9: operations are grouped by a low cardinality name, sampling is decided once per trace, and errors travel with the span. Several fixes are behaviour changes, listed under Changed.
+
+### Added
+
+- **`@logtide/opentelemetry`** (Node.js): `configureTracing()` sets up the OpenTelemetry Node SDK to export to LogTide. It takes a DSN or `apiUrl` and `apiKey`, `service`, `environment`, `release`, `tracesSampleRate` and an `instrumentations` list, registers the global provider and the W3C propagator, samples roots by trace id (`ot=th` tracestate on kept roots) and follows the parent for everything else, and correlates LogTide logs with the active span. The framework middleware uses the active OpenTelemetry span instead of starting a second server span. `@opentelemetry/api` is a peer dependency of this package only; `@logtide/core` has no OpenTelemetry dependency.
+- **Span API in `@logtide/core`**: `startSpan` takes `kind` (`internal` by default, or `server`, `client`, `producer`, `consumer`), `links`, `traceState` and `sampled`; `setSpanAttribute(s)`, `addSpanEvent` and `recordException` work on an open span; `finishSpan` takes `name`, `statusMessage` and `exception` (adds an `exception` event with `exception.type`, `exception.message` and `exception.stacktrace` and sets the status to error); `startChildSpan` takes `kind` and `links`; `withSpan` runs a function in a child span, makes it the active span of the scope and restores the previous one. Existing signatures are unchanged.
+- **Shared server helpers in `@logtide/core`** (`startServerSpan`, `extractInboundContext`, `traceHeadersFor`, `breadcrumbsToEvents`, `joinRoutePath`, `httpClientSpanName`) replace the copy of the same logic that each framework package carried.
+- **`registerActiveSpanProvider()`** and `registerTracingSuppressor()` in `@logtide/core`, the small hooks `@logtide/opentelemetry` registers.
+- **`@logtide/nextjs`: `registerLogtide({ tracing: true })`** exports the spans Next.js produces through its built-in OpenTelemetry instrumentation (needs `@logtide/opentelemetry`).
+- **`@logtide/sdk-node`**: the Express and Fastify middleware read an incoming W3C `traceparent` and fall back to `X-Trace-ID`.
+
+### Changed
+
+- **Span names**: HTTP server spans are `{METHOD} {route template}` in every framework package (`GET /api/users/:id`, with router mount prefixes), also in `http.route`, and just `{METHOD}` when no route matched. The raw path was in the name before; it stays in `http.target`, and the query string stays in `http.query_string`. Dashboards or alerts that matched the old names need the new ones. Express, Hono, Fastify, Elysia, SvelteKit, Nuxt and Next.js (`finishRequest(..., route)`) are affected.
+- **Browser fetch spans and the Angular interceptor** are named `{METHOD} {host}` instead of the path or the full URL with its query. The Angular interceptor now starts a trace per request (like the browser fetch tracing) instead of putting every request of the page in one trace.
+- **Span kind** is no longer `server` for everything: HTTP server spans are `server`, fetch and Angular spans `client`, manual spans `internal`.
+- **Sampling**: `tracesSampleRate` is applied once per trace, at the root, by trace id, instead of per span with `Math.random()`. Child spans and requests with an inbound `traceparent` follow the parent; an inbound flag of `00` means the spans are not exported (logs still flow) and the response `traceparent` carries flag `00`. A span of an unsampled trace now has a real span id instead of all zeros, so the all-zero id no longer ends up in scopes, child spans or `traceparent` headers. Exported spans of a sampled trace carry `tracestate: ot=th:<threshold>` when the rate is between 0 and 1. An inbound `tracestate` is kept on the spans and forwarded with outgoing `traceparent` headers.
+- **Inbound `traceparent`** with all-zero ids, version `ff` or extra fields on version `00` is rejected and starts a new trace.
+- **Span export** is strict OTLP/JSON: the scope reports the real SDK version (it was `0.1.0`), integers are `intValue` and other numbers `doubleValue` (everything was `intValue`), timestamps keep sub-millisecond precision, arrays are `arrayValue`, and spans with a parent set `parentSpanId` only when there is one.
+- **Express** finishes spans on `close` as well as `finish`, so an aborted request no longer leaks a span in memory; the span carries `http.request.aborted`. Fastify, Elysia 1.4 and Nuxt end the span on a client abort too, and the Angular interceptor ends it on unsubscribe (`http.request.cancelled`).
+- **Errors**: an error that escapes a request is recorded as an `exception` event and sets the span status to error with the message (Express through `logtideErrorHandler`, Hono through `c.error`, Fastify `onError`, Elysia, SvelteKit through `handleError`, Nuxt, fetch and Angular). 5xx stays error and other statuses are reported as before.
+- **`@logtide/sveltekit` `handleFetch`** sends the id of the request span with its true sampled flag, plus `tracestate`, and nothing when there is no span (it sent an all-zero id).
+- **`startChildSpan` without a client** returns a never-exported span with a valid id instead of an all-zero one.
+- **SDK requests** to LogTide are no longer traced by an HTTP instrumentation when `@logtide/opentelemetry` is on.
+
+### Fixed
+
+- **`@logtide/nextjs`**: a comment and the README said `registerLogtide` creates request spans; it did not. It is corrected, `tracing: true` now provides them, and the README `finishRequest` example has the right arguments.
+- **`@logtide/nuxt`**: the server plugin imported `defineNitroPlugin` from `h3`, which does not export it, so it failed to load. It now imports the Nitro runtime helpers.
+- Elysia 1.4 reported the response status of an error span as 200; it now reports the real one.
+
 ## [0.13.0] - 2026-08-22
 
 ### Added

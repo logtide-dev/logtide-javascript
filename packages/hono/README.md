@@ -67,12 +67,12 @@ export default app;
 
 The middleware runs on every request and:
 
-1. **Extracts** incoming `traceparent` header (or generates a new trace ID)
-2. **Creates a span** named after the request (e.g. `GET /hello`)
+1. **Extracts** incoming `traceparent` and `tracestate` (an invalid or all-zero value starts a new trace; a sampled flag of `00` means the spans are not exported, logs still flow)
+2. **Creates a server span, named `{METHOD} {route template}` once the route is known (e.g. `GET /api/users/:id`, router mount prefixes included). When no route matched the name is just `{METHOD}`; the raw path stays in `http.target` and the query string in `http.query_string`, never in the name.
 3. **Stores scope** on the Hono context (`c.set('logtideScope', scope)`)
 4. **Calls `next()`** to process the request
 5. **Finishes the span** with `ok` or `error` based on response status
-6. **Injects `traceparent`** into the response headers
+6. **Injects `traceparent`** into the response headers, with the span id and the real sampled flag
 7. **Captures errors** thrown by handlers with full context
 
 ---
@@ -121,7 +121,7 @@ See [`@logtide/core` README](../core/README.md) for the full list of options.
 
 Errors thrown by handlers are automatically captured with:
 - HTTP method and URL
-- Request span marked as `error`
+- Request span marked as `error` with an `exception` event (type, message, stacktrace)
 - Error serialized with stack trace
 
 ```typescript

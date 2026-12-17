@@ -81,11 +81,11 @@ initLogtide({
 ### `logtideHandle(options)`
 
 Creates a SvelteKit `handle` hook that:
-1. Extracts incoming `traceparent` header (or generates a new trace ID)
-2. Creates a span for the request (e.g. `GET /dashboard`)
+1. Extracts incoming `traceparent` and `tracestate` (an invalid or all-zero value starts a new trace; flag `00` means not exported)
+2. Creates a server span for the request, named after the SvelteKit route id (`GET /blog/[slug]`; just `GET` when no route matched)
 3. Stores the scope and span ID in `event.locals`
-4. Finishes the span with `ok` or `error` based on response status
-5. Injects `traceparent` into the response headers
+4. Finishes the span with `ok` or `error` based on response status; errors reported through `handleError` or thrown out of `resolve` are recorded as an `exception` event
+5. Injects `traceparent` into the response headers, with the span id and the real sampled flag
 
 ```typescript
 import { logtideHandle } from '@logtide/sveltekit/server';

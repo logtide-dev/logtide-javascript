@@ -86,9 +86,9 @@ All options are set in `nuxt.config.ts` under the `logtide` key:
 
 The server plugin hooks into Nitro's lifecycle:
 
-- **`request`** — creates a trace span, extracts incoming `traceparent`, stores context on the event
-- **`afterResponse`** — finishes the span as `ok`
-- **`error`** — finishes the span as `error` and captures the error with full context
+- **`request`** — creates a server span, extracts incoming `traceparent` and `tracestate`, stores context on the event
+- **`afterResponse`** — finishes the span as `ok` (`error` for 5xx), named `{METHOD} {route}` from the Nitro route that matched (`GET /api/users/:id`; just `GET` for page renders and unmatched requests)
+- **`error`** — records the error as an `exception` event, marks the span `error`, and captures the error with full context. The span also ends when the response closes before `afterResponse`, with `http.request.aborted` when the client went away
 
 ### Client (Vue)
 

@@ -100,8 +100,8 @@ Errors are also logged to `console.error` so they remain visible in DevTools.
 
 Every `HttpClient` request is automatically:
 
-1. **Traced** — a span is created for each request (e.g. `HTTP GET /api/users`)
-2. **Propagated** — `traceparent` header is injected into outgoing requests
+1. **Traced** — a client span is created for each request, in a trace of its own, named `{METHOD} {host}` (e.g. `GET api.example.com`; path and query stay out of the name and live in `http.url`). Unsubscribing before the response ends the span with `http.request.cancelled`
+2. **Propagated** — `traceparent` (the id of that span and its real sampled flag) and `tracestate` are injected into outgoing requests
 3. **Breadcrumbed** — HTTP requests and errors are recorded as breadcrumbs
 4. **Error-captured** — HTTP errors (4xx, 5xx) are sent to LogTide with:
    - HTTP method, URL, status code
