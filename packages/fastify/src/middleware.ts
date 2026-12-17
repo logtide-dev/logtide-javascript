@@ -1,13 +1,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { ClientOptions } from '@logtide/types';
-import type { Scope, SpanEvent } from '@logtide/core';
+import type { Scope, ServerSpan, SpanAttributes } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
   GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
-  createTraceparent,
+  startServerSpan,
 } from '@logtide/core';
 import fp from 'fastify-plugin';
 
@@ -33,19 +31,12 @@ const SENSITIVE_HEADERS = new Set([
   'proxy-authorization',
 ]);
 
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
+/** Route template of the matched route, including plugin prefixes. */
+function routeTemplate(request: FastifyRequest): string | undefined {
+  const route =
+    (request as { routeOptions?: { url?: string } }).routeOptions?.url ??
+    (request as { routerPath?: string }).routerPath;
+  return typeof route === 'string' && route !== '' ? route : undefined;
 }
 
 /**
@@ -72,92 +63,39 @@ export const logtide = fp(
       ],
     });
 
-    // Store span IDs per request for cross-hook access
-    const requestSpans = new WeakMap<FastifyRequest, {
-      spanId: string;
-      traceId: string;
-      method: string;
-      pathname: string;
-      startTime: number;
-    }>();
+    // Server span per request, shared by the lifecycle hooks
+    const requestSpans = new WeakMap<FastifyRequest, ServerSpan>();
 
     fastify.addHook('onRequest', async (request: FastifyRequest, reply: FastifyReply) => {
-      const client = hub.getClient();
-      if (!client) return;
-
-      // Extract trace context from incoming request
-      const traceparent = request.headers.traceparent as string | undefined;
-      let traceId: string;
-      let parentSpanId: string | undefined;
-
-      if (traceparent) {
-        const ctx = parseTraceparent(traceparent);
-        if (ctx) {
-          traceId = ctx.traceId;
-          parentSpanId = ctx.parentSpanId;
-        } else {
-          traceId = generateTraceId();
-        }
-      } else {
-        traceId = generateTraceId();
-      }
-
-      const scope = client.createScope(traceId);
-      const startTime = Date.now();
-      const method = request.method;
-      const pathname = request.url.split('?')[0];
-
-      // Collect optional start-time attributes
-      const userAgent = request.headers['user-agent'];
-      const clientIp = request.ip;
-      const queryString = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
-
-      const startAttributes: Record<string, string | number | boolean | undefined> = {
-        'http.method': method,
-        'http.url': request.url,
-        'http.target': pathname,
-      };
-      if (userAgent) {
-        startAttributes['http.user_agent'] = userAgent;
-      }
-      if (clientIp) {
-        startAttributes['net.peer.ip'] = clientIp;
-      }
-      if (queryString) {
-        startAttributes['http.query_string'] = queryString;
-      }
-
-      const span = client.startSpan({
-        name: `${method} ${pathname}`,
-        traceId,
-        parentSpanId,
-        attributes: startAttributes,
+      const queryIndex = request.url.indexOf('?');
+      const handle = startServerSpan({
+        method: request.method,
+        path: queryIndex >= 0 ? request.url.slice(0, queryIndex) : request.url,
+        url: request.url,
+        query: queryIndex >= 0 ? request.url.slice(queryIndex) : undefined,
+        headers: request.headers,
+        clientIp: request.ip,
       });
-
-      scope.spanId = span.spanId;
-
-      // Request breadcrumb with data field
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'request',
-        message: `${method} ${pathname}`,
-        timestamp: Date.now(),
-        data: {
-          method,
-          url: request.url,
-          ...(userAgent ? { userAgent } : {}),
-        },
-      });
+      if (!handle) return;
 
       // Make scope available on the request
-      request.logtideScope = scope;
-      request.logtideTraceId = traceId;
+      request.logtideScope = handle.scope;
+      request.logtideTraceId = handle.traceId;
 
       // Inject traceparent into response eagerly (headers must be set before response is sent)
-      reply.header('traceparent', createTraceparent(traceId, span.spanId, true));
+      reply.header('traceparent', handle.traceparent);
 
-      // Store span info for onResponse/onError hooks
-      requestSpans.set(request, { spanId: span.spanId, traceId, method, pathname, startTime });
+      requestSpans.set(request, handle);
+
+      // A client that goes away never reaches onResponse; end the span then
+      reply.raw.once('close', () => {
+        if (handle.finished) return;
+        handle.finish({
+          status: 499,
+          aborted: true,
+          route: routeTemplate(request),
+        });
+      });
     });
 
     // Capture the (already serialized) response payload before it is sent.
@@ -180,27 +118,10 @@ export const logtide = fp(
     }
 
     fastify.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
-      const client = hub.getClient();
-      const spanInfo = requestSpans.get(request);
-      if (!client || !spanInfo) return;
+      const handle = requestSpans.get(request);
+      if (!handle) return;
 
-      const status = reply.statusCode;
-      const durationMs = Date.now() - spanInfo.startTime;
-      const scope = request.logtideScope;
-
-      // Build extra attributes
-      const extraAttributes: Record<string, string | number | boolean | undefined> = {
-        'http.status_code': status,
-        'duration_ms': durationMs,
-      };
-
-      // Add route template if available
-      const routePath =
-        (request as any).routeOptions?.url ??
-        (request as any).routerPath;
-      if (routePath != null) {
-        extraAttributes['http.route'] = routePath as string;
-      }
+      const extraAttributes: SpanAttributes = {};
 
       // Opt-in request body capture
       if (options.includeRequestBody && (request as unknown as { body?: unknown }).body != null) {
@@ -248,48 +169,26 @@ export const logtide = fp(
         }
       }
 
-      // Add response breadcrumb to scope BEFORE calling finishSpan so it's included in events
-      if (scope) {
-        scope.addBreadcrumb({
-          type: 'http',
-          category: 'response',
-          message: `${status} ${spanInfo.method} ${spanInfo.pathname}`,
-          level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-          timestamp: Date.now(),
-          data: { status, duration_ms: durationMs },
-        });
-      }
-
-      // Convert breadcrumbs to SpanEvents
-      const events: SpanEvent[] = scope ? breadcrumbsToEvents(scope) : [];
-
-      client.finishSpan(spanInfo.spanId, status >= 500 ? 'error' : 'ok', {
-        extraAttributes,
-        events,
+      handle.finish({
+        status: reply.statusCode,
+        route: routeTemplate(request),
+        attributes: extraAttributes,
+        logServerError: true,
       });
-
-      if (status >= 500) {
-        client.captureLog('error', `HTTP ${status} ${spanInfo.method} ${spanInfo.pathname}`, {
-          'http.method': spanInfo.method,
-          'http.url': request.url,
-          'http.target': spanInfo.pathname,
-          'http.status_code': status,
-          duration_ms: durationMs,
-        }, scope);
-      }
     });
 
     // onError runs before onResponse in Fastify's lifecycle, so only capture
     // the error here — span finishing is handled by onResponse to avoid double-finish.
     fastify.addHook('onError', async (request: FastifyRequest, reply: FastifyReply, error: Error) => {
       const client = hub.getClient();
-      const spanInfo = requestSpans.get(request);
-      if (!client || !spanInfo) return;
+      const handle = requestSpans.get(request);
+      if (!client || !handle) return;
 
+      handle.recordException(error);
       client.captureError(error, {
-        'http.method': spanInfo.method,
+        'http.method': request.method,
         'http.url': request.url,
-        'http.target': spanInfo.pathname,
+        'http.target': request.url.split('?')[0],
       }, request.logtideScope);
     });
 
