@@ -11,6 +11,7 @@ import type {
   SpanEvent,
   SpanKind,
   SpanLink,
+  SpanStatus,
   Transport,
 } from '@logtide/types';
 import { resolveDSN } from './dsn';
@@ -244,7 +245,7 @@ export class LogtideClient implements IClient {
     });
   }
 
-  finishSpan(spanId: string, status: 'ok' | 'error' = 'ok', options?: FinishSpanOptions): void {
+  finishSpan(spanId: string, status: SpanStatus = 'ok', options?: FinishSpanOptions): void {
     try {
       const span = this.spanManager.finishSpan(spanId, status, options);
       if (span && span.sampled !== false && this.transport.sendSpans) {
@@ -300,7 +301,7 @@ export class LogtideClient implements IClient {
   /**
    * Finish a child span by ID.
    */
-  finishChildSpan(spanId: string, status: 'ok' | 'error' = 'ok', options?: FinishSpanOptions): void {
+  finishChildSpan(spanId: string, status: SpanStatus = 'ok', options?: FinishSpanOptions): void {
     this.finishSpan(spanId, status, options);
   }
 

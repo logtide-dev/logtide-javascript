@@ -1,4 +1,4 @@
-import type { Span, SpanAttributes, SpanKind, SpanLink } from '@logtide/types';
+import type { Span, SpanAttributes, SpanKind, SpanLink, SpanStatus } from '@logtide/types';
 import type { FinishSpanOptions } from './span-manager';
 import { hub } from './hub';
 import type { Scope } from './scope';
@@ -37,7 +37,7 @@ export function startChildSpan(
  */
 export function finishChildSpan(
   spanId: string,
-  status: 'ok' | 'error' = 'ok',
+  status: SpanStatus = 'ok',
   options?: FinishSpanOptions,
 ): void {
   hub.getClient()?.finishChildSpan(spanId, status, options);

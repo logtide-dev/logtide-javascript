@@ -7,14 +7,15 @@ import {
   HttpErrorResponse,
   HttpResponse,
 } from '@angular/common/http';
-import { Observable, tap } from 'rxjs';
-import { hub, createTraceparent } from '@logtide/core';
+import { Observable, tap, finalize } from 'rxjs';
+import { hub, generateTraceId, traceHeadersFor, httpClientSpanName } from '@logtide/core';
 
 /**
  * Angular HTTP Interceptor that:
  * 1. Injects `traceparent` header into outgoing requests
  * 2. Records HTTP breadcrumbs
- * 3. Creates spans for each HTTP request
+ * 3. Creates a client span per HTTP request (a trace of its own, like the
+ *    browser fetch tracing, named `GET host` without path or query)
  * 4. Captures HTTP errors
  */
 @Injectable()
@@ -27,13 +28,19 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
 
     // Start a span for this outgoing request
     let spanId: string | undefined;
+    let finished = false;
     const startTime = Date.now();
 
     if (client) {
       const span = client.startSpan({
-        name: `HTTP ${req.method} ${req.urlWithParams}`,
-        traceId: scope.traceId,
-        parentSpanId: scope.spanId,
+        name: httpClientSpanName(
+          req.method,
+          req.urlWithParams,
+          typeof location !== 'undefined' ? location.host : undefined,
+        ),
+        // A long-lived page as one trace would collapse hours of requests into one tree
+        traceId: generateTraceId(),
+        kind: 'client',
         attributes: {
           'http.method': req.method,
           'http.url': req.urlWithParams,
@@ -43,11 +50,14 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
 
       spanId = span.spanId;
 
-      // Inject traceparent header
+      // Inject traceparent (and tracestate) for this span, with its true sampled flag
       clonedReq = req.clone({
-        setHeaders: {
-          traceparent: createTraceparent(scope.traceId, span.spanId, true),
-        },
+        setHeaders: traceHeadersFor({
+          traceId: span.traceId,
+          spanId: span.spanId,
+          sampled: span.sampled !== false,
+          traceState: span.traceState,
+        }),
       });
 
       // Add breadcrumb for the outgoing request
@@ -67,6 +77,7 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
             // On success, finish span with status code
             if (client && spanId) {
               const durationMs = Date.now() - startTime;
+              finished = true;
               client.finishSpan(spanId, event.status >= 500 ? 'error' : 'ok', {
                 extraAttributes: {
                   'http.status_code': event.status,
@@ -93,11 +104,13 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
         error: (error: HttpErrorResponse) => {
           const durationMs = Date.now() - startTime;
           if (client && spanId) {
+            finished = true;
             client.finishSpan(spanId, 'error', {
               extraAttributes: {
                 'http.status_code': error.status,
                 'duration_ms': durationMs,
               },
+              exception: error,
             });
           }
 
@@ -123,6 +136,19 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
             'duration_ms': durationMs,
           });
         },
+      }),
+      // Unsubscribing before a response (navigation, switchMap, takeUntil) must
+      // still end the span
+      finalize(() => {
+        if (client && spanId && !finished) {
+          finished = true;
+          client.finishSpan(spanId, 'unset', {
+            extraAttributes: {
+              'http.request.cancelled': true,
+              'duration_ms': Date.now() - startTime,
+            },
+          });
+        }
       }),
     );
   }
