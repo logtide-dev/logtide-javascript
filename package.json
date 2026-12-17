@@ -20,7 +20,9 @@
       "@angular/build>semver": "^7.8.6",
       "@angular/cli>semver": "^7.8.6",
       "@npmcli/package-json>glob": "^14.0.6",
-      "cacache>glob": "^14.0.6"
+      "cacache>glob": "^14.0.6",
+      "minimatch@>=10 <11": "^11.0.13",
+      "css-what@<8": "^8.1.0"
     }
   }
 }
