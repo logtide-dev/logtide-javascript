@@ -10,11 +10,30 @@ import {
 import type { ClickBreadcrumbOptions, NetworkBreadcrumbOptions } from '@logtide/browser';
 import { defineNuxtPlugin, useRuntimeConfig } from '#app';
 
+
+/**
+ * Nuxt turns every unset option of the module config into an empty string
+ * (`tracesSampleRate: ""`, `debug: ""`), which would read as a sample rate of 0.
+ * Drop empty strings and values of the wrong type.
+ */
+function cleanConfig<T extends Record<string, unknown>>(config: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config ?? {})) {
+    if (value === '' || value === null) continue;
+    out[key] = value;
+  }
+  for (const key of ['tracesSampleRate', 'batchSize', 'flushInterval']) {
+    if (key in out && typeof out[key] !== 'number') delete out[key];
+  }
+  if ('debug' in out && typeof out.debug !== 'boolean') delete out.debug;
+  return out as T;
+}
+
 /**
  * Nuxt client plugin — captures Vue errors and navigation breadcrumbs.
  */
 export default defineNuxtPlugin((nuxtApp) => {
-  const config = useRuntimeConfig().public.logtide as {
+  const config = cleanConfig((useRuntimeConfig().public.logtide ?? {}) as Record<string, unknown>) as {
     dsn?: string;
     apiUrl?: string;
     apiKey?: string;

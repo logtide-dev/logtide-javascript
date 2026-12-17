@@ -1,7 +1,7 @@
 {
   "name": "@logtide/nuxt",
   "version": "0.14.0",
-  "description": "LogTide SDK integration for Nuxt — auto error capture, request tracing via Nitro hooks",
+  "description": "LogTide SDK integration for Nuxt \u00e2\u20ac\u201d auto error capture, request tracing via Nitro hooks",
   "type": "module",
   "main": "./dist/module.cjs",
   "module": "./dist/module.js",
@@ -16,13 +16,17 @@
         "types": "./dist/module.d.cts",
         "default": "./dist/module.cjs"
       }
+    },
+    "./runtime/*": {
+      "import": "./dist/runtime/*.js",
+      "default": "./dist/runtime/*.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && tsup --config tsup.runtime.config.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "clean": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\""
@@ -48,7 +52,9 @@
   },
   "peerDependencies": {
     "nuxt": ">=3.0.0",
-    "@nuxt/kit": ">=3.0.0"
+    "@nuxt/kit": ">=3.0.0",
+    "h3": ">=1.8.0",
+    "nitropack": ">=2.0.0"
   },
   "devDependencies": {
     "@nuxt/kit": "^3.14.0",

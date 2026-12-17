@@ -30,6 +30,8 @@ export default defineNuxtModule<ModuleOptions>({
       release: options.release,
       debug: options.debug,
       tracesSampleRate: options.tracesSampleRate,
+      batchSize: options.batchSize,
+      flushInterval: options.flushInterval,
     };
 
     // Inject runtime config so plugins can read it
@@ -40,7 +42,7 @@ export default defineNuxtModule<ModuleOptions>({
     addServerPlugin(resolve('./runtime/server-plugin'));
 
     // Register client plugin (Vue error handler)
-    addPlugin(resolve('./runtime/client-plugin'));
+    addPlugin({ src: resolve('./runtime/client-plugin'), mode: 'client' });
 
     // Auto-import the useLogtide() composable for manual capture
     addImports({ name: 'useLogtide', from: resolve('./runtime/composables') });

@@ -20,11 +20,30 @@ function routeTemplate(event: { context: Record<string, unknown> }): string | un
   return path;
 }
 
+
+/**
+ * Nuxt turns every unset option of the module config into an empty string
+ * (`tracesSampleRate: ""`, `debug: ""`), which would read as a sample rate of 0.
+ * Drop empty strings and values of the wrong type.
+ */
+function cleanConfig<T extends Record<string, unknown>>(config: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config ?? {})) {
+    if (value === '' || value === null) continue;
+    out[key] = value;
+  }
+  for (const key of ['tracesSampleRate', 'batchSize', 'flushInterval']) {
+    if (key in out && typeof out[key] !== 'number') delete out[key];
+  }
+  if ('debug' in out && typeof out.debug !== 'boolean') delete out.debug;
+  return out as T;
+}
+
 /**
  * Nitro server plugin — hooks into request, afterResponse, and error lifecycle.
  */
 export default defineNitroPlugin((nitroApp) => {
-  const config = useRuntimeConfig().logtide as {
+  const config = cleanConfig((useRuntimeConfig().logtide ?? {}) as Record<string, unknown>) as {
     dsn?: string;
     apiUrl?: string;
     apiKey?: string;
@@ -33,6 +52,8 @@ export default defineNitroPlugin((nitroApp) => {
     release?: string;
     debug?: boolean;
     tracesSampleRate?: number;
+    batchSize?: number;
+    flushInterval?: number;
   };
 
   if (!config?.dsn && !config?.apiUrl) return;
@@ -46,6 +67,8 @@ export default defineNitroPlugin((nitroApp) => {
     release: config.release,
     debug: config.debug,
     tracesSampleRate: config.tracesSampleRate,
+    batchSize: config.batchSize,
+    flushInterval: config.flushInterval,
     integrations: [new ConsoleIntegration(), new GlobalErrorIntegration()],
   });
 

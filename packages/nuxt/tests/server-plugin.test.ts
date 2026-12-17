@@ -103,6 +103,21 @@ describe('@logtide/nuxt server plugin tracing contract', () => {
     expect(transport.spans[0]).toMatchObject({ traceId: T, parentSpanId: P, traceState: 'v=1' });
   });
 
+  it('treats the empty strings Nuxt puts in unset options as unset', async () => {
+    // (the plugin was already set up with a clean config in beforeEach; set up again with Nuxt's shape)
+    await hub.close();
+    vi.resetModules();
+    (globalThis as any).__rc = { logtide: { dsn: 'https://lp_key@api.logtide.dev/proj', service: 'nuxt-test', apiUrl: '', apiKey: '', release: '', debug: '', tracesSampleRate: '' } };
+    const real = await import('@logtide/core');
+    const original = real.hub.init.bind(real.hub);
+    vi.spyOn(real.hub, 'init').mockImplementation((o: any) => original({ ...o, transport }));
+    const plugin = (await import('../src/runtime/server-plugin')).default as unknown as (n: unknown) => void;
+    plugin({ hooks: { hook: (name: string, fn: any) => { hooks[name] = fn; } } });
+    const e = makeEvent('/a', { matched: '/a' });
+    hooks.request(e); hooks.afterResponse(e);
+    expect(transport.spans).toHaveLength(1);
+  });
+
   it('is a root with no inbound traceparent', async () => {
     const e = makeEvent('/a', { matched: '/a' });
     hooks.request(e); hooks.afterResponse(e);

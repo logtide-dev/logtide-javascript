@@ -119,6 +119,21 @@ See [`@logtide/core` README](../core/README.md) for the full list of options.
 
 ---
 
+## Route names and mount paths
+
+The span name is `{METHOD} {route template}`, with router mount prefixes included. Express only exposes the matched value of a mount path with params (`app.use('/orgs/:orgId', router)`), not its template, so id-like segments of the mount prefix (all digits, UUID, ULID, ObjectId, 16+ hex digits) are masked to `:id`. For any other value use a static mount path, or set the route from the handler:
+
+```ts
+import { getServerSpan } from '@logtide/core';
+
+router.get('/items/:id', (req, res) => {
+  getServerSpan(req.logtideScope)?.setRoute('/orgs/:orgId/items/:id');
+  res.send('ok');
+});
+```
+
+---
+
 ## Error Handling
 
 5xx responses are automatically captured with:

@@ -36,3 +36,23 @@ describe('@logtide/nuxt module', () => {
     expect(opts.service).toBeDefined();
   });
 });
+
+describe('@logtide/nuxt module setup', () => {
+  it('registers the client plugin for the client only and the server plugin for Nitro', async () => {
+    vi.resetModules();
+    const calls: Record<string, unknown[]> = { addPlugin: [], addServerPlugin: [], addImports: [] };
+    vi.doMock('@nuxt/kit', () => ({
+      defineNuxtModule: (def: any) => def,
+      createResolver: () => ({ resolve: (p: string) => `/pkg/dist/${p.replace('./', '')}` }),
+      addPlugin: (p: unknown) => calls.addPlugin.push(p),
+      addServerPlugin: (p: unknown) => calls.addServerPlugin.push(p),
+      addImports: (p: unknown) => calls.addImports.push(p),
+    }));
+    const mod = (await import('../src/module')).default as any;
+    const nuxt = { options: { runtimeConfig: { public: {} } } };
+    mod.setup({ dsn: 'https://lp_k@h', service: 's' }, nuxt);
+    expect(calls.addServerPlugin).toEqual(['/pkg/dist/runtime/server-plugin']);
+    expect(calls.addPlugin).toEqual([{ src: '/pkg/dist/runtime/client-plugin', mode: 'client' }]);
+    vi.doUnmock('@nuxt/kit');
+  });
+});
