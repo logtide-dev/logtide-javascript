@@ -239,7 +239,7 @@ export class LogtideClient implements IClient {
     return this.spanManager.startSpan({
       ...options,
       traceId,
-      traceState: sampled ? traceState : undefined,
+      traceState,
       sampled,
     });
   }

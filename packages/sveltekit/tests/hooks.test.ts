@@ -39,6 +39,7 @@ describe('@logtide/sveltekit', () => {
       const event = {
         request: new Request('http://localhost/dashboard'),
         url: new URL('http://localhost/dashboard'),
+        route: { id: '/dashboard' },
         locals: {} as Record<string, unknown>,
       };
 
