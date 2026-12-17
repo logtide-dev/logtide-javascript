@@ -48,6 +48,8 @@ export {
   type HeaderSource,
 } from './server-span';
 
+export { httpClientSpanName } from './http-client';
+
 // DSN
 export { parseDSN, resolveDSN } from './dsn';
 

@@ -1,8 +1,6 @@
 import type { Integration, Client } from '@logtide/types';
-import { hub, createTraceparent, generateTraceId } from '@logtide/core';
+import { hub, generateTraceId, traceHeadersFor, httpClientSpanName } from '@logtide/core';
 import type { FetchTracingOptions } from '../types';
-
-const UNSAMPLED_SPAN_ID = '0000000000000000';
 
 /**
  * Creates a client span for each matching `fetch` call and injects the W3C
@@ -71,8 +69,9 @@ export class FetchTracingIntegration implements Integration {
       const startTime = Date.now();
 
       const span = client.startSpan({
-        name: `${method} ${target}`,
+        name: httpClientSpanName(method, absolute),
         traceId,
+        kind: 'client',
         attributes: {
           'http.method': method,
           'http.url': absolute,
@@ -82,21 +81,26 @@ export class FetchTracingIntegration implements Integration {
         },
       });
 
-      // Not sampled: the span will never be recorded, and an all-zero span id
-      // in a traceparent is invalid. Send the request untouched.
-      if (span.spanId === UNSAMPLED_SPAN_ID) {
-        return original.call(globalThis, input, init);
-      }
+      // The span id is always valid, also when the trace is not sampled: the
+      // downstream service gets the real id and the true sampled flag.
+      const patched = self.injectHeaders(
+        input,
+        init,
+        traceHeadersFor({
+          traceId: span.traceId,
+          spanId: span.spanId,
+          sampled: span.sampled !== false,
+          traceState: span.traceState,
+        }),
+      );
 
-      const traceparent = createTraceparent(traceId, span.spanId, true);
-      const patched = self.injectHeader(input, init, traceparent);
-
-      const finish = (status: number | null): void => {
+      const finish = (status: number | null, error?: unknown): void => {
         client.finishSpan(span.spanId, status === null || status >= 500 ? 'error' : 'ok', {
           extraAttributes: {
             'http.status_code': status ?? 0,
             duration_ms: Date.now() - startTime,
           },
+          exception: error,
         });
       };
 
@@ -106,7 +110,7 @@ export class FetchTracingIntegration implements Integration {
           return response;
         },
         (error) => {
-          finish(null);
+          finish(null, error);
           throw error;
         },
       );
@@ -176,15 +180,15 @@ export class FetchTracingIntegration implements Integration {
     }
   }
 
-  /** Add the traceparent header without mutating the caller's input/init. */
-  private injectHeader(
+  /** Add the trace headers without mutating the caller's input/init. */
+  private injectHeaders(
     input: RequestInfo | URL,
     init: RequestInit | undefined,
-    traceparent: string,
+    traceHeaders: Record<string, string>,
   ): { input: RequestInfo | URL; init: RequestInit | undefined } {
     if (input instanceof Request && init === undefined) {
       const headers = new Headers(input.headers);
-      headers.set('traceparent', traceparent);
+      for (const [name, value] of Object.entries(traceHeaders)) headers.set(name, value);
       return { input: new Request(input, { headers }), init: undefined };
     }
 
@@ -192,7 +196,7 @@ export class FetchTracingIntegration implements Integration {
     // are present — mirror that when picking the base to extend.
     const base = init?.headers ?? (input instanceof Request ? input.headers : undefined);
     const headers = new Headers(base as HeadersInit | undefined);
-    headers.set('traceparent', traceparent);
+    for (const [name, value] of Object.entries(traceHeaders)) headers.set(name, value);
     return { input, init: { ...init, headers } };
   }
 }
