@@ -2,25 +2,21 @@ import {
   hub,
   ConsoleIntegration,
   GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
+  startServerSpan,
 } from '@logtide/core';
-import type { Scope, SpanEvent } from '@logtide/core';
+import type { ServerSpan } from '@logtide/core';
 import { defineNitroPlugin, getRequestURL, getRequestHeaders, getRequestIP } from 'h3';
 
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
+/**
+ * Route template matched by the Nitro router. The page renderer and other
+ * catch-alls (`/**`) say nothing about which route it was, so they count as
+ * no route.
+ */
+function routeTemplate(event: { context: Record<string, unknown> }): string | undefined {
+  const matched = event.context.matchedRoute as { path?: unknown } | undefined;
+  const path = matched?.path;
+  if (typeof path !== 'string' || path === '' || /(^|\/)\*+$/.test(path)) return undefined;
+  return path;
 }
 
 /**
@@ -55,117 +51,55 @@ export default defineNitroPlugin((nitroApp) => {
   const client = hub.getClient();
   if (!client) return;
 
+  const spans = new WeakMap<object, ServerSpan>();
+
+  const finish = (event: Parameters<typeof getRequestURL>[0], aborted: boolean, error?: unknown) => {
+    const handle = spans.get(event);
+    if (!handle || handle.finished) return;
+    handle.finish({
+      status: aborted ? 499 : event.node.res.statusCode || 200,
+      route: routeTemplate(event),
+      aborted,
+      error,
+    });
+  };
+
   // Track request spans
   nitroApp.hooks.hook('request', (event) => {
-    const headers = getRequestHeaders(event);
-    const traceparent = headers['traceparent'];
-    let traceId: string;
-    let parentSpanId: string | undefined;
-
-    if (traceparent) {
-      const ctx = parseTraceparent(traceparent);
-      if (ctx) {
-        traceId = ctx.traceId;
-        parentSpanId = ctx.parentSpanId;
-      } else {
-        traceId = generateTraceId();
-      }
-    } else {
-      traceId = generateTraceId();
-    }
-
     const url = getRequestURL(event);
-    const method = event.method ?? 'GET';
-    const userAgent = headers['user-agent'];
-    const ip = getRequestIP(event);
-    const startTime = Date.now();
-
-    const scope = client.createScope(traceId);
-    const span = client.startSpan({
-      name: `${method} ${url.pathname}`,
-      traceId,
-      parentSpanId,
-      attributes: {
-        'http.method': method,
-        'http.url': url.href,
-        'http.target': url.pathname,
-        ...(userAgent ? { 'http.user_agent': userAgent } : {}),
-        ...(ip ? { 'net.peer.ip': ip } : {}),
-        ...(url.search ? { 'http.query_string': url.search } : {}),
-      },
+    const handle = startServerSpan({
+      method: event.method ?? 'GET',
+      path: url.pathname,
+      url: url.href,
+      query: url.search || undefined,
+      headers: getRequestHeaders(event),
+      clientIp: getRequestIP(event) ?? undefined,
     });
+    if (!handle) return;
 
-    scope.spanId = span.spanId;
+    spans.set(event, handle);
 
-    scope.addBreadcrumb({
-      type: 'http',
-      category: 'request',
-      message: `${method} ${url.pathname}`,
-      timestamp: Date.now(),
-      data: { method, url: url.href, ...(userAgent ? { userAgent } : {}) },
+    // Store on event context so other code can reach the request scope
+    (event.context as Record<string, unknown>).__logtide = { scope: handle.scope, spanId: handle.spanId };
+
+    // A client that goes away may never reach afterResponse; end the span then
+    event.node.req.once('close', () => {
+      if (!event.node.res.writableFinished) finish(event, true);
     });
-
-    // Store on event context for afterResponse / error hooks
-    (event.context as Record<string, unknown>).__logtide = { scope, spanId: span.spanId, startTime };
   });
 
   nitroApp.hooks.hook('afterResponse', (event) => {
-    const ctx = (event.context as Record<string, unknown>).__logtide as
-      | { scope: Scope; spanId: string; startTime: number }
-      | undefined;
-    if (ctx) {
-      const status = event.node.res.statusCode;
-      const durationMs = Date.now() - ctx.startTime;
-      const method = event.method ?? 'GET';
-      const url = getRequestURL(event);
-
-      ctx.scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${status} ${method} ${url.pathname}`,
-        level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-        timestamp: Date.now(),
-        data: { status, duration_ms: durationMs },
-      });
-
-      client.finishSpan(ctx.spanId, status >= 500 ? 'error' : 'ok', {
-        extraAttributes: {
-          'http.status_code': status,
-          'duration_ms': durationMs,
-        },
-        events: breadcrumbsToEvents(ctx.scope),
-      });
-    }
+    // An error seen by the error hook is recorded on the span and reported as ERROR
+    finish(event, false, (event.context as Record<string, unknown>).__logtideError);
   });
 
   nitroApp.hooks.hook('error', (error, { event }) => {
-    const ctx = event
-      ? ((event.context as Record<string, unknown>).__logtide as
-          | { scope: Scope; spanId: string; startTime: number }
-          | undefined)
-      : undefined;
+    const handle = event ? spans.get(event) : undefined;
 
-    if (ctx) {
-      const status = event?.node?.res?.statusCode || 500;
-      const durationMs = Date.now() - ctx.startTime;
-
-      ctx.scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${status} error`,
-        level: 'error',
-        timestamp: Date.now(),
-        data: { status, duration_ms: durationMs },
-      });
-
-      client.finishSpan(ctx.spanId, 'error', {
-        extraAttributes: {
-          'http.status_code': status,
-          'duration_ms': durationMs,
-        },
-        events: breadcrumbsToEvents(ctx.scope),
-      });
-      client.captureError(error, {}, ctx.scope);
+    if (handle && event) {
+      (event.context as Record<string, unknown>).__logtideError = error;
+      handle.recordException(error);
+      client.captureError(error, {}, handle.scope);
     } else {
       client.captureError(error);
     }
