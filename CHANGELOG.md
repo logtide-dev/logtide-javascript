@@ -34,6 +34,10 @@ Spans now follow the OTLP/JSON and trace explorer contract of LogTide 1.9: opera
 - **`startChildSpan` without a client** returns a never-exported span with a valid id instead of an all-zero one.
 - **SDK requests** to LogTide are no longer traced by an HTTP instrumentation when `@logtide/opentelemetry` is on.
 
+### Security
+
+- **`@logtide/opentelemetry`** depends on `@opentelemetry/core`, `resources`, `sdk-trace-base` and `sdk-trace-node` `~2.12.2` and on `exporter-trace-otlp-http` and `instrumentation` `~0.223.3` (the first build used `~2.5.1` and `~0.212.0`). The older exporter pulled `protobufjs` 8.0.0 through `otlp-transformer`, which has known advisories (one critical), and `@opentelemetry/core` below 2.8.0 has one too. The new exporter no longer depends on `protobufjs`. The package is new in this release, so no published version carried the old pins. The peer range of `@opentelemetry/api` is unchanged (`>=1.9.0 <1.10.0`) and so is the Node.js range (`^18.19.0 || >=20.6.0` from OpenTelemetry). `commander` (`@logtide/cli`) and `fastify-plugin` (`@logtide/fastify`) have no known advisories. The rest of the dependency updates in this release touch development, test and example dependencies only and change nothing users install.
+
 ### Fixed
 
 - **`@logtide/nextjs`**: a comment and the README said `registerLogtide` creates request spans; it did not. It is corrected, `tracing: true` now provides them, and the README `finishRequest` example has the right arguments.
