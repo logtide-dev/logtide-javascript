@@ -1,4 +1,5 @@
 import { defineNuxtModule, addServerPlugin, addPlugin, addImports, createResolver } from '@nuxt/kit';
+import type { NuxtModule } from '@nuxt/schema';
 import type { ClientOptions } from '@logtide/types';
 
 export interface ModuleOptions extends Omit<ClientOptions, 'integrations' | 'transport'> {}
@@ -47,4 +48,4 @@ export default defineNuxtModule<ModuleOptions>({
     // Auto-import the useLogtide() composable for manual capture
     addImports({ name: 'useLogtide', from: resolve('./runtime/composables') });
   },
-});
+}) as NuxtModule<ModuleOptions>;
