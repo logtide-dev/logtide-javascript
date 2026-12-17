@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply, FastifyPluginCallback } from 'fastify';
 import type { LogTideClient } from '../index.js';
 import fp from 'fastify-plugin';
+import { resolveInboundTraceId } from './trace-context.js';
 
 export interface FastifyMiddlewareOptions {
   client: LogTideClient;
@@ -42,8 +43,8 @@ const logTidePlugin: FastifyPluginCallback<FastifyMiddlewareOptions> = (
       return;
     }
 
-    // Extract trace ID from headers or use current context
-    const traceId = (request.headers['x-trace-id'] as string) || client.getTraceId();
+    // Trace ID from traceparent, then X-Trace-ID, or the current context
+    const traceId = resolveInboundTraceId(request.headers) || client.getTraceId();
 
     if (traceId) {
       client.setTraceId(traceId);

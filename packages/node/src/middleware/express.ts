@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { LogTideClient } from '../index.js';
+import { resolveInboundTraceId } from './trace-context.js';
 
 export interface ExpressMiddlewareOptions {
   client: LogTideClient;
@@ -37,7 +38,7 @@ export function logTideMiddleware(options: ExpressMiddlewareOptions) {
     }
 
     const startTime = Date.now();
-    const traceId = (req.headers['x-trace-id'] as string) || client.getTraceId();
+    const traceId = resolveInboundTraceId(req.headers) || client.getTraceId();
 
     // Set trace ID in client context
     if (traceId) {
