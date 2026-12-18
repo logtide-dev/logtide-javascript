@@ -1,13 +1,14 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { ClientOptions } from '@logtide/types';
-import type { Scope, SpanEvent } from '@logtide/core';
+import type { Scope, SpanAttributes } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
   GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
-  createTraceparent,
+  startServerSpan,
+  getServerSpan,
+  joinRoutePath,
+  maskIdSegments,
 } from '@logtide/core';
 
 export interface LogtideExpressOptions extends ClientOptions {
@@ -33,19 +34,11 @@ const SENSITIVE_HEADERS = new Set([
   'proxy-authorization',
 ]);
 
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
+/** Route template of the matched route, including router mount prefixes. */
+function routeTemplate(req: Request): string | undefined {
+  const path = req.route?.path as unknown;
+  if (typeof path !== 'string') return undefined;
+  return joinRoutePath(maskIdSegments(req.baseUrl), path);
 }
 
 /**
@@ -78,94 +71,56 @@ export function logtide(options: LogtideExpressOptions) {
       return;
     }
 
-    // Extract trace context from incoming request
-    const traceparent = req.headers.traceparent as string | undefined;
-    let traceId: string;
-    let parentSpanId: string | undefined;
-
-    if (traceparent) {
-      const ctx = parseTraceparent(traceparent);
-      if (ctx) {
-        traceId = ctx.traceId;
-        parentSpanId = ctx.parentSpanId;
-      } else {
-        traceId = generateTraceId();
-      }
-    } else {
-      traceId = generateTraceId();
-    }
-
-    const scope = client.createScope(traceId);
-    const startTime = Date.now();
     const method = req.method;
-    const pathname = req.path || req.url;
-
-    // Collect optional start-time attributes
-    const userAgent = req.headers['user-agent'];
-    const clientIp = req.ip;
-    const queryString = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-
-    const startAttributes: Record<string, string | number | boolean | undefined> = {
-      'http.method': method,
-      'http.url': req.originalUrl || req.url,
-      'http.target': pathname,
-    };
-    if (userAgent) {
-      startAttributes['http.user_agent'] = userAgent;
-    }
-    if (clientIp) {
-      startAttributes['net.peer.ip'] = clientIp;
-    }
-    if (queryString) {
-      startAttributes['http.query_string'] = queryString;
-    }
-
-    const span = client.startSpan({
-      name: `${method} ${pathname}`,
-      traceId,
-      parentSpanId,
-      attributes: startAttributes,
-    });
-
-    scope.spanId = span.spanId;
-
-    // Request breadcrumb with data field
     const fullUrl = req.originalUrl || req.url;
-    scope.addBreadcrumb({
-      type: 'http',
-      category: 'request',
-      message: `${method} ${pathname}`,
-      timestamp: Date.now(),
-      data: {
-        method,
-        url: fullUrl,
-        ...(userAgent ? { userAgent } : {}),
+    const queryIndex = fullUrl.indexOf('?');
+    const pathname = queryIndex >= 0 ? fullUrl.slice(0, queryIndex) : fullUrl;
+
+    const handle = startServerSpan({
+      method,
+      path: pathname,
+      url: fullUrl,
+      query: queryIndex >= 0 ? fullUrl.slice(queryIndex) : undefined,
+      headers: req.headers,
+      clientIp: req.ip,
+    });
+    if (!handle) {
+      next();
+      return;
+    }
+
+    // Express resets req.baseUrl when a request leaves a router, so a response
+    // written by an error handler would lose the mount prefix. Remember the full
+    // template at the moment the route is matched.
+    let matchedRoute: string | undefined;
+    let currentRoute: unknown = req.route;
+    Object.defineProperty(req, 'route', {
+      configurable: true,
+      enumerable: true,
+      get: () => currentRoute,
+      set: (value: unknown) => {
+        currentRoute = value;
+        const path = (value as { path?: unknown } | undefined)?.path;
+        if (typeof path === 'string') matchedRoute = joinRoutePath(maskIdSegments(req.baseUrl), path);
       },
     });
 
     // Make scope available on the request object
-    req.logtideScope = scope;
-    req.logtideTraceId = traceId;
+    req.logtideScope = handle.scope;
+    req.logtideTraceId = handle.traceId;
 
     // Inject traceparent into response eagerly (headers must be set before response is sent)
-    res.setHeader('traceparent', createTraceparent(traceId, span.spanId, true));
+    res.setHeader('traceparent', handle.traceparent);
 
-    // Finish span when response completes
-    res.on('finish', () => {
-      const status = res.statusCode;
-      const durationMs = Date.now() - startTime;
+    // Finish the span exactly once: when the response completes, or when the
+    // connection closes before it did (client abort).
+    const complete = (aborted: boolean) => {
+      if (handle.finished) return;
+      // An aborted response that had already started keeps its real status (200 for a stream);
+      // 499 only when nothing was sent
+      const status = aborted && !res.headersSent ? 499 : res.statusCode;
 
-      // Build extra attributes
-      const extraAttributes: Record<string, string | number | boolean | undefined> = {
-        'http.status_code': status,
-        'duration_ms': durationMs,
-      };
-
-      // Add route template if available
-      const routePath = req.route?.path as string | undefined;
-      if (routePath != null) {
-        extraAttributes['http.route'] = routePath;
-      }
+      const extraAttributes: SpanAttributes = {};
 
       // Opt-in request body capture
       if (options.includeRequestBody && req.body != null) {
@@ -209,34 +164,17 @@ export function logtide(options: LogtideExpressOptions) {
         }
       }
 
-      // Add response breadcrumb BEFORE calling finishSpan so it's included in events
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${status} ${method} ${pathname}`,
-        level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-        timestamp: Date.now(),
-        data: { status, duration_ms: durationMs },
+      handle.finish({
+        status,
+        route: matchedRoute ?? routeTemplate(req),
+        aborted,
+        attributes: extraAttributes,
+        logServerError: true,
       });
+    };
 
-      // Convert breadcrumbs to SpanEvents
-      const events: SpanEvent[] = breadcrumbsToEvents(scope);
-
-      client.finishSpan(span.spanId, status >= 500 ? 'error' : 'ok', {
-        extraAttributes,
-        events,
-      });
-
-      if (status >= 500) {
-        client.captureLog('error', `HTTP ${status} ${method} ${pathname}`, {
-          'http.method': method,
-          'http.url': req.originalUrl || req.url,
-          'http.target': pathname,
-          'http.status_code': status,
-          duration_ms: durationMs,
-        }, scope);
-      }
-    });
+    res.on('finish', () => complete(false));
+    res.on('close', () => complete(!res.writableFinished));
 
     next();
   };
@@ -258,6 +196,7 @@ export function logtideErrorHandler() {
   return (err: Error, req: Request, res: Response, next: NextFunction) => {
     const client = hub.getClient();
     if (client && req.logtideScope) {
+      getServerSpan(req.logtideScope)?.recordException(err);
       client.captureError(err, {
         'http.method': req.method,
         'http.url': req.originalUrl || req.url,

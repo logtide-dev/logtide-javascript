@@ -9,11 +9,16 @@ import type {
   Span,
   SpanAttributes,
   SpanEvent,
+  SpanKind,
+  SpanLink,
+  SpanStatus,
   Transport,
 } from '@logtide/types';
 import { resolveDSN } from './dsn';
 import { Scope } from './scope';
-import { SpanManager, type StartSpanOptions } from './span-manager';
+import { SpanManager, type FinishSpanOptions, type StartSpanOptions } from './span-manager';
+import { getActiveSpanContext } from './active-span';
+import { rateTraceState, shouldSampleTrace } from './utils/sampling';
 import { BreadcrumbBuffer } from './breadcrumb-buffer';
 import { serializeError } from './utils/error-serializer';
 import { generateTraceId } from './utils/trace-id';
@@ -152,6 +157,10 @@ export class LogtideClient implements IClient {
     const breadcrumbs =
       typeof scope?.getBreadcrumbs === 'function' ? scope.getBreadcrumbs() : this.globalBreadcrumbs.getAll();
 
+    // A span from an external tracer (OpenTelemetry) that is active right now
+    // is the most precise correlation target.
+    const active = getActiveSpanContext();
+
     const entry: InternalLogEntry = {
       service: this.resolveService(scope),
       level: level as LogLevel,
@@ -166,8 +175,8 @@ export class LogtideClient implements IClient {
         ...(scope ? { tags: scope.tags, ...scope.extras } : {}),
         ...(breadcrumbs.length > 0 ? { breadcrumbs } : {}),
       },
-      trace_id: scope?.traceId,
-      span_id: scope?.spanId,
+      trace_id: active?.traceId ?? scope?.traceId,
+      span_id: active?.spanId ?? scope?.spanId,
       session_id: scope?.sessionId,
     };
 
@@ -201,54 +210,144 @@ export class LogtideClient implements IClient {
 
   // ─── Spans ─────────────────────────────────────────────
 
+  /**
+   * Start a span. The sampling verdict is made once per trace: a root span is
+   * kept or dropped by `tracesSampleRate` applied to its trace id, and every
+   * other span follows its parent (or the explicit `sampled` option, which is
+   * how an inbound `traceparent` flag is honoured). A span of an unsampled
+   * trace still gets a real id, so ids propagate and logs correlate, but it is
+   * never exported.
+   */
   startSpan(options: StartSpanOptions): Span {
+    const parent = options.parentSpanId ? this.spanManager.getSpan(options.parentSpanId) : undefined;
+    const traceId = options.traceId ?? parent?.traceId ?? generateTraceId();
     const rate = this.options.tracesSampleRate ?? 1.0;
-    if (Math.random() > rate) {
-      // Return a no-op span that won't be recorded
-      return {
-        traceId: options.traceId ?? generateTraceId(),
-        spanId: '0000000000000000',
-        name: options.name,
-        status: 'unset',
-        startTime: Date.now(),
-        attributes: options.attributes ?? {},
-      };
+
+    let sampled: boolean;
+    let traceState = options.traceState ?? parent?.traceState;
+    if (options.sampled !== undefined) {
+      sampled = options.sampled;
+    } else if (parent) {
+      sampled = parent.sampled !== false;
+    } else if (options.parentSpanId) {
+      // Parent started elsewhere (or already finished): follow it.
+      sampled = true;
+    } else {
+      sampled = shouldSampleTrace(traceId, rate);
+      if (sampled && traceState === undefined) traceState = rateTraceState(rate);
     }
-    return this.spanManager.startSpan(options);
+
+    return this.spanManager.startSpan({
+      ...options,
+      traceId,
+      traceState,
+      sampled,
+    });
   }
 
-  finishSpan(
-    spanId: string,
-    status: 'ok' | 'error' = 'ok',
-    options?: { extraAttributes?: SpanAttributes; events?: SpanEvent[] },
-  ): void {
-    const span = this.spanManager.finishSpan(spanId, status, options);
-    if (span && this.transport.sendSpans) {
-      this.transport.sendSpans([span]);
+  finishSpan(spanId: string, status: SpanStatus = 'ok', options?: FinishSpanOptions): void {
+    try {
+      const span = this.spanManager.finishSpan(spanId, status, options);
+      if (span && span.sampled !== false && this.transport.sendSpans) {
+        const result = this.transport.sendSpans([span]) as Promise<void> | undefined;
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      }
+    } catch {
+      // telemetry must never break the host application
     }
+  }
+
+  /** Set attributes on a span that has not finished yet. */
+  setSpanAttributes(spanId: string, attributes: SpanAttributes): void {
+    this.spanManager.setAttributes(spanId, attributes);
+  }
+
+  /** Set one attribute on a span that has not finished yet. */
+  setSpanAttribute(spanId: string, key: string, value: string | number | boolean): void {
+    this.spanManager.setAttributes(spanId, { [key]: value });
+  }
+
+  /** Add a named event, with optional attributes, to a span that has not finished yet. */
+  addSpanEvent(spanId: string, name: string, attributes?: SpanAttributes): void {
+    this.spanManager.addEvent(spanId, name, attributes);
+  }
+
+  /** Add an `exception` event (type, message, stacktrace) to a span that has not finished yet. */
+  recordException(spanId: string, error: unknown, attributes?: SpanAttributes): void {
+    this.spanManager.recordException(spanId, error, attributes);
   }
 
   /**
    * Start a child span under the given scope.
    */
-  startChildSpan(name: string, scope: Scope, attributes?: SpanAttributes): Span {
+  startChildSpan(
+    name: string,
+    scope: Scope,
+    attributes?: SpanAttributes,
+    options?: { kind?: SpanKind; links?: SpanLink[] },
+  ): Span {
     return this.startSpan({
       name,
       traceId: scope.traceId,
       parentSpanId: scope.spanId,
       attributes,
+      kind: options?.kind,
+      links: options?.links,
+      sampled: scope.sampled,
+      traceState: scope.traceState,
     });
   }
 
   /**
    * Finish a child span by ID.
    */
-  finishChildSpan(
-    spanId: string,
-    status: 'ok' | 'error' = 'ok',
-    options?: { extraAttributes?: SpanAttributes; events?: SpanEvent[] },
-  ): void {
+  finishChildSpan(spanId: string, status: SpanStatus = 'ok', options?: FinishSpanOptions): void {
     this.finishSpan(spanId, status, options);
+  }
+
+  /**
+   * Run `fn` inside a child span of `scope`. While it runs the span is the
+   * scope's active span (so logs carry its id and nested spans parent under
+   * it); afterwards the previous active span is restored. An error thrown by
+   * `fn`, or a rejected promise, is recorded on the span and rethrown.
+   */
+  withSpan<T>(
+    name: string,
+    scope: Scope,
+    fn: (span: Span) => T,
+    options?: { attributes?: SpanAttributes; kind?: SpanKind; links?: SpanLink[] },
+  ): T {
+    const previous = scope.spanId;
+    const span = this.startChildSpan(name, scope, options?.attributes, options);
+    scope.spanId = span.spanId;
+
+    const done = (error?: unknown, failed = false): void => {
+      scope.spanId = previous;
+      if (failed) this.finishSpan(span.spanId, 'error', { exception: error });
+      else this.finishSpan(span.spanId, 'ok');
+    };
+
+    let result: T;
+    try {
+      result = fn(span);
+    } catch (error) {
+      done(error, true);
+      throw error;
+    }
+    if (result && typeof (result as unknown as PromiseLike<unknown>).then === 'function') {
+      return (result as unknown as Promise<unknown>).then(
+        (value) => {
+          done();
+          return value;
+        },
+        (error) => {
+          done(error, true);
+          throw error;
+        },
+      ) as unknown as T;
+    }
+    done();
+    return result;
   }
 
   // ─── Integrations ─────────────────────────────────────

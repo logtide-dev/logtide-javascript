@@ -46,6 +46,9 @@ jobs:
       - name: Validate published Elysia v2 declarations
         run: pnpm --filter @logtide/elysia test:declarations
 
+      - name: Check packed tarballs contain every file the packages resolve
+        run: pnpm check:packages
+
   # ====================
   # TypeScript Check
   # ====================

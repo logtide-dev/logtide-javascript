@@ -7,6 +7,9 @@ export type {
   SpanStatus,
   SpanAttributes,
   SpanEvent,
+  SpanKind,
+  SpanLink,
+  SpanAttributeValue,
   Breadcrumb,
   BreadcrumbType,
   Transport,
@@ -20,21 +23,50 @@ export type {
 export { LogtideClient } from './client';
 export { hub } from './hub';
 export { Scope } from './scope';
-export { SpanManager, type StartSpanOptions } from './span-manager';
+export { SpanManager, type StartSpanOptions, type FinishSpanOptions } from './span-manager';
 export { BreadcrumbBuffer } from './breadcrumb-buffer';
-export { startChildSpan, finishChildSpan } from './child-span';
+export { startChildSpan, finishChildSpan, withSpan } from './child-span';
+export {
+  registerActiveSpanProvider,
+  registerTracingSuppressor,
+  withoutTracing,
+  getActiveSpanContext,
+  type ActiveSpanContext,
+  type ActiveSpanProvider,
+} from './active-span';
+
+// HTTP server integration helpers
+export {
+  startServerSpan,
+  extractInboundContext,
+  traceHeadersFor,
+  breadcrumbsToEvents,
+  joinRoutePath,
+  maskIdSegments,
+  getServerSpan,
+  ServerSpan,
+  type ServerSpanInit,
+  type ServerSpanFinish,
+  type InboundContext,
+  type HeaderSource,
+} from './server-span';
+
+export { httpClientSpanName } from './http-client';
 
 // DSN
 export { parseDSN, resolveDSN } from './dsn';
 
 // Transports
 export { LogtideHttpTransport } from './transport/logtide-http';
-export { OtlpHttpTransport } from './transport/otlp-http';
+export { OtlpHttpTransport, toOtlpTracePayload } from './transport/otlp-http';
 export { BatchTransport, type BatchTransportOptions } from './transport/batch';
 
 // Utils
 export { serializeError, type StructuredException, type StructuredStackFrame } from './utils/error-serializer';
 export { generateTraceId, generateSpanId } from './utils/trace-id';
+export { nowMs } from './utils/clock';
+export { shouldSampleTrace, samplingThreshold, rateTraceState } from './utils/sampling';
+export { exceptionAttributes, exceptionMessage } from './utils/exception';
 export { CircuitBreaker } from './utils/circuit-breaker';
 export { parseTraceparent, createTraceparent, type TraceContext } from './utils/w3c-trace-context';
 

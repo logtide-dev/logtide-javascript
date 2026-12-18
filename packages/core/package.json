@@ -1,6 +1,6 @@
 {
   "name": "@logtide/core",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Core client, hub, scope, transports, and utilities for the LogTide SDK",
   "type": "module",
   "main": "./dist/index.cjs",

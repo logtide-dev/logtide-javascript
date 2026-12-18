@@ -5,6 +5,10 @@ import { BreadcrumbBuffer } from './breadcrumb-buffer';
 export class Scope {
   traceId: string;
   spanId?: string;
+  /** Sampling verdict of the trace this scope belongs to; children follow it. */
+  sampled?: boolean;
+  /** W3C tracestate carried by the trace. */
+  traceState?: string;
   sessionId?: string;
   service?: string;
   tags: Record<string, string> = {};
@@ -63,6 +67,8 @@ export class Scope {
   clone(): Scope {
     const scope = new Scope(this.traceId);
     scope.spanId = this.spanId;
+    scope.sampled = this.sampled;
+    scope.traceState = this.traceState;
     scope.sessionId = this.sessionId;
     scope.service = this.service;
     scope.tags = { ...this.tags };

@@ -101,9 +101,11 @@ The two plugins hook into the Elysia app differently, because Elysia 2 replaced 
 | Span finish and `traceparent` | `onAfterHandle` | `wrap` |
 | Error capture | `onError` | `error` |
 
-On Elysia 1.4 the request hook extracts an incoming `traceparent` and creates a span, and the response hook injects `traceparent` and finishes the span using the final mapped status.
+On Elysia 1.4 the request hook extracts an incoming `traceparent` and creates a span, and the response hook injects `traceparent` and finishes the span using the final mapped status. A client abort ends the span too.
 
 On Elysia 2 both ends live in a single `wrap` around the app's fetch handler. Wrapping is what makes the span survive paths the hooks never see: client aborts, responses returned early by other plugins, WebSocket upgrades, and routes registered before the plugin. The error hook captures failures with HTTP context, while responses Elysia produced deliberately (`status()`, `NotFound`, validation failures, tagged `HTTPError`s) with a 4xx status stay normal request telemetry. The 1.4 plugin reports every error, 4xx included.
+
+Both plugins name the span `{METHOD} {route template}` (e.g. `GET /api/items/:id`, group prefixes included) and use just `{METHOD}` when no route matched; the raw path stays in `http.target`. A thrown error is recorded as an `exception` event with the error message as status message. An incoming `traceparent` sampled flag of `00` means the spans are not exported, and the response `traceparent` carries the span id with the real sampled flag.
 
 Instrumentation failures are swallowed on both plugins: a broken transport or integration leaves a request untraced, it never breaks the response.
 

@@ -1,0 +1,69 @@
+{
+  "name": "@logtide/opentelemetry",
+  "version": "0.14.0",
+  "description": "One call that sets up the OpenTelemetry Node SDK to export traces to LogTide and correlates LogTide logs with the active span",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "clean": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/logtide-dev/logtide-javascript.git",
+    "directory": "packages/opentelemetry"
+  },
+  "homepage": "https://github.com/logtide-dev/logtide-javascript#readme",
+  "bugs": {
+    "url": "https://github.com/logtide-dev/logtide-javascript/issues"
+  },
+  "author": "Polliog <giuseppe@solture.it>",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@logtide/core": "workspace:*",
+    "@logtide/types": "workspace:*",
+    "@opentelemetry/core": "~2.12.2",
+    "@opentelemetry/exporter-trace-otlp-http": "~0.223.3",
+    "@opentelemetry/instrumentation": "~0.223.3",
+    "@opentelemetry/resources": "~2.12.2",
+    "@opentelemetry/sdk-trace-base": "~2.12.2",
+    "@opentelemetry/sdk-trace-node": "~2.12.2"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": ">=1.9.0 <1.10.0"
+  },
+  "devDependencies": {
+    "@logtide/express": "workspace:*",
+    "@opentelemetry/api": "~1.9.0",
+    "@opentelemetry/instrumentation-http": "~0.223.3",
+    "@types/express": "^5.0.0",
+    "express": "^5.0.1",
+    "tsup": "^8.5.1",
+    "typescript": "^5.5.4"
+  }
+}

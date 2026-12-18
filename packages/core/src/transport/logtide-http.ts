@@ -1,6 +1,7 @@
 import type { InternalLogEntry, Span, Transport } from '@logtide/types';
 import type { DSN } from '@logtide/types';
 import { HttpError, parseRetryAfterMs } from '../utils/http-error';
+import { withoutTracing } from '../active-span';
 
 /** HTTP transport that sends logs to the LogTide native API (/api/v1/ingest). */
 export class LogtideHttpTransport implements Transport {
@@ -11,14 +12,16 @@ export class LogtideHttpTransport implements Transport {
   }
 
   async sendLogs(logs: InternalLogEntry[]): Promise<void> {
-    const response = await fetch(`${this.dsn.apiUrl}/api/v1/ingest`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': this.dsn.apiKey,
-      },
-      body: JSON.stringify({ logs }),
-    });
+    const response = await withoutTracing(() =>
+      fetch(`${this.dsn.apiUrl}/api/v1/ingest`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': this.dsn.apiKey,
+        },
+        body: JSON.stringify({ logs }),
+      }),
+    );
 
     if (!response.ok) {
       const text = await response.text();

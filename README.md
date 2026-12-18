@@ -32,6 +32,7 @@
 | [`@logtide/elysia`](./packages/elysia) | [![npm](https://img.shields.io/npm/v/@logtide/elysia?color=blue)](https://www.npmjs.com/package/@logtide/elysia) | Elysia 1.4 plugin + Elysia 2 preview via `/next` |
 | [`@logtide/browser`](./packages/browser) | [![npm](https://img.shields.io/npm/v/@logtide/browser?color=blue)](https://www.npmjs.com/package/@logtide/browser) | Browser SDK — Web Vitals, breadcrumbs, offline transport |
 | [`@logtide/cli`](./packages/cli) | [![npm](https://img.shields.io/npm/v/@logtide/cli?color=blue)](https://www.npmjs.com/package/@logtide/cli) | CLI — source maps upload and release management |
+| [`@logtide/opentelemetry`](./packages/opentelemetry) | [![npm](https://img.shields.io/npm/v/@logtide/opentelemetry?color=blue)](https://www.npmjs.com/package/@logtide/opentelemetry) | OpenTelemetry Node SDK preset that exports to LogTide |
 | [`@logtide/sdk-node`](./packages/node) | [![npm](https://img.shields.io/npm/v/@logtide/sdk-node?color=blue)](https://www.npmjs.com/package/@logtide/sdk-node) | Legacy Node.js SDK _(use `@logtide/express` or `@logtide/fastify` instead)_ |
 
 ## Quick Start
@@ -48,6 +49,7 @@ npm install @logtide/sveltekit # SvelteKit
 npm install @logtide/hono      # Hono
 npm install @logtide/angular   # Angular
 npm install @logtide/elysia    # Elysia
+npm install @logtide/opentelemetry @opentelemetry/api   # OpenTelemetry preset (Node.js)
 ```
 
 ```typescript
@@ -103,6 +105,7 @@ npx @logtide/cli sourcemaps upload --api-url https://your-logtide-instance.com -
 ├── @logtide/angular    ← Angular (ErrorHandler + HttpInterceptor)
 ├── @logtide/elysia     ← Elysia 1.4 plugin + Elysia 2 /next export
 ├── @logtide/browser    ← Browser SDK (Web Vitals, breadcrumbs, offline)
+├── @logtide/opentelemetry ← OpenTelemetry Node SDK preset
 ├── @logtide/cli        ← CLI (source maps upload)
 └── @logtide/sdk-node   ← Legacy standalone Node.js SDK
 ```

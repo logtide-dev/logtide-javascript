@@ -47,11 +47,13 @@ test('finishes the WebSocket upgrade as an HTTP 101 span before any message', as
   });
 
   const spans = await waitForSpans(mockUrl, 1);
-  const span = spans.find((entry) => entry.name === 'GET /ws');
+  // An upgrade reports no route template, so the span is named by the method only
+  const span = spans.find((entry) => entry.name === 'GET');
 
   expect(span).toBeDefined();
   expect(span?.status?.code).toBe(1);
   expect(span?.attributes).toContainEqual({ key: 'http.status_code', value: { intValue: '101' } });
+  expect(span?.attributes).toContainEqual({ key: 'http.target', value: { stringValue: '/ws' } });
 
   socket.close();
 });

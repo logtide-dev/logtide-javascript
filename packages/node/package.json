@@ -1,6 +1,6 @@
 {
   "name": "@logtide/sdk-node",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Official Node.js SDK for LogTide (logtide.dev) - Self-hosted log management with advanced features: retry logic, circuit breaker, query API, live streaming, and middleware support",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -78,7 +78,7 @@
     "fastify-plugin": "^4.5.1",
     "tsup": "^8.5.1",
     "typescript": "^5.5.4",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "express": "^4.0.0 || ^5.0.0",

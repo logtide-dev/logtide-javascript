@@ -57,14 +57,17 @@ describe('child-span', () => {
       expect(span.spanId).not.toBe('0000000000000000');
     });
 
-    it('returns a no-op span (spanId = 0000000000000000) when no client is registered', () => {
+    it('returns a span that is never exported, with a valid id, when no client is registered', () => {
       // hub is closed (no client), so getClient() returns null
       const scope = new Scope('traceid-no-client-00000000000000');
       scope.spanId = 'parent-no-client-1';
 
       const span = startChildSpan('noop-op', scope);
 
-      expect(span.spanId).toBe('0000000000000000');
+      expect(span.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(span.spanId).not.toBe('0000000000000000');
+      expect(span.sampled).toBe(false);
+      expect(span.parentSpanId).toBe('parent-no-client-1');
       expect(span.traceId).toBe('traceid-no-client-00000000000000');
       expect(span.name).toBe('noop-op');
       expect(span.status).toBe('unset');

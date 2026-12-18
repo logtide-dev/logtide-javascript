@@ -211,7 +211,9 @@ describe('LogtideClient', () => {
     });
 
     const span = c.startSpan({ name: 'sampled-out' });
-    // A span with tracesSampleRate=0 creates a no-op span
-    expect(span.spanId).toBe('0000000000000000');
+    // A root at rate 0 is not exported, but it keeps a real id so it can propagate
+    expect(span.sampled).toBe(false);
+    expect(span.spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(span.spanId).not.toBe('0000000000000000');
   });
 });

@@ -67,9 +67,9 @@ await app.listen({ port: 3000 });
 
 The plugin hooks into Fastify's request lifecycle:
 
-1. **onRequest**: Extracts `traceparent` header (or generates a new trace ID), creates a span, stores scope on `request`
-2. **onResponse**: Finishes the span with `ok` or `error` based on status, injects `traceparent` into response
-3. **onError**: Captures thrown errors with full HTTP context
+1. **onRequest**: Extracts `traceparent` and `tracestate` (an invalid or all-zero value starts a new trace; flag `00` means not exported), creates a server span, stores scope on `request`
+2. **onResponse**: Finishes the span with `ok` or `error` based on status and names it `{METHOD} {route template}` (e.g. `GET /api/v1/items/:id`, plugin prefixes included; just `{METHOD}` when no route matched). A connection that closes first ends the span with `http.request.aborted`. The response carries `traceparent` with the span id and the real sampled flag
+3. **onError**: Captures thrown errors with full HTTP context and records them on the span as an `exception` event
 
 ---
 

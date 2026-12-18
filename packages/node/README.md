@@ -183,7 +183,7 @@ client.log({
 
 ## Trace ID Context
 
-Track requests across services with trace IDs.
+Track requests across services with trace IDs. The Express and Fastify middleware read the trace id of an incoming W3C `traceparent` header and fall back to `X-Trace-ID`.
 
 ### Manual Trace ID
 

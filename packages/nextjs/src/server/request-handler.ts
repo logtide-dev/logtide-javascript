@@ -1,90 +1,37 @@
-import { hub, Scope, parseTraceparent, generateTraceId, createTraceparent } from '@logtide/core';
-import type { SpanEvent } from '@logtide/core';
-
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
-}
+import { hub, Scope, startServerSpan, getServerSpan } from '@logtide/core';
 
 /**
- * Wraps a Next.js request to auto-create a span and propagate trace context.
- * Used internally by registerLogtide() to instrument server-side requests.
+ * Start a server span for a request you handle yourself (a custom server, a
+ * route handler wrapper, a middleware). Next.js does not start LogTide spans
+ * on its own: for automatic request spans set `tracing: true` in
+ * `registerLogtide()`, which exports the spans Next.js itself produces.
+ *
+ * The span is named when it finishes, so pass the route template to
+ * `finishRequest`.
  */
 export function instrumentRequest(
   request: { headers: Headers; method: string; url: string },
 ): { traceId: string; spanId: string; scope: Scope; startTime: number } | null {
-  const client = hub.getClient();
-  if (!client) return null;
-
-  // Extract incoming trace context
-  const traceparent = request.headers.get('traceparent');
-  let traceId: string;
-  let parentSpanId: string | undefined;
-
-  if (traceparent) {
-    const ctx = parseTraceparent(traceparent);
-    if (ctx) {
-      traceId = ctx.traceId;
-      parentSpanId = ctx.parentSpanId;
-    } else {
-      traceId = generateTraceId();
-    }
-  } else {
-    traceId = generateTraceId();
-  }
-
-  // Create a scope for this request
-  const scope = client.createScope(traceId);
-
-  // Capture extra request metadata
-  const userAgent = request.headers.get('user-agent');
-  const forwardedFor = request.headers.get('x-forwarded-for');
-
-  // Start a server span
   const url = new URL(request.url, 'http://localhost');
-  const queryString = url.search;
 
-  const startTime = Date.now();
-
-  const span = client.startSpan({
-    name: `${request.method} ${url.pathname}`,
-    traceId,
-    parentSpanId,
-    attributes: {
-      'http.method': request.method,
-      'http.url': request.url,
-      'http.target': url.pathname,
-      ...(userAgent ? { 'http.user_agent': userAgent } : {}),
-      ...(forwardedFor ? { 'net.peer.ip': forwardedFor } : {}),
-      ...(queryString ? { 'http.query_string': queryString } : {}),
-    },
+  const handle = startServerSpan({
+    method: request.method,
+    path: url.pathname,
+    url: request.url,
+    query: url.search || undefined,
+    headers: request.headers,
+    clientIp: request.headers.get('x-forwarded-for') ?? undefined,
   });
+  if (!handle) return null;
 
-  scope.spanId = span.spanId;
-
-  scope.addBreadcrumb({
-    type: 'http',
-    category: 'request',
-    message: `${request.method} ${url.pathname}`,
-    timestamp: Date.now(),
-    data: { method: request.method, url: request.url, ...(userAgent ? { userAgent } : {}) },
-  });
-
-  return { traceId, spanId: span.spanId, scope, startTime };
+  return { traceId: handle.traceId, spanId: handle.spanId, scope: handle.scope, startTime: handle.startTime };
 }
 
 /**
  * Finish the request span and record response metadata.
+ *
+ * @param route Route template such as `/users/[id]`; becomes `http.route` and the span name (`GET /users/[id]`).
+ * @param options.error An error that escaped the request: recorded as an `exception` event, status ERROR.
  */
 export function finishRequest(
   spanId: string,
@@ -92,28 +39,21 @@ export function finishRequest(
   scope: Scope,
   startTime: number,
   route?: string,
+  options?: { error?: unknown; aborted?: boolean },
 ): void {
-  const client = hub.getClient();
-  if (!client) return;
+  const handle = getServerSpan(scope);
+  if (!handle || handle.spanId !== spanId) {
+    // A scope that did not come from instrumentRequest: end the bare span
+    hub.getClient()?.finishSpan(spanId, statusCode >= 500 ? 'error' : 'ok', {
+      extraAttributes: {
+        'http.status_code': statusCode,
+        duration_ms: Math.round(Date.now() - startTime),
+        ...(route ? { 'http.route': route } : {}),
+      },
+      name: route ? `${route}` : undefined,
+    });
+    return;
+  }
 
-  const durationMs = Date.now() - startTime;
-
-  scope.addBreadcrumb({
-    type: 'http',
-    category: 'response',
-    message: `${statusCode} request`,
-    level: statusCode >= 500 ? 'error' : statusCode >= 400 ? 'warn' : 'info',
-    timestamp: Date.now(),
-    data: { status: statusCode, duration_ms: durationMs },
-  });
-
-  const extraAttributes: Record<string, string | number | boolean | undefined> = {
-    'http.status_code': statusCode,
-    'duration_ms': durationMs,
-    ...(route ? { 'http.route': route } : {}),
-  };
-
-  const events: SpanEvent[] = breadcrumbsToEvents(scope);
-
-  client.finishSpan(spanId, statusCode >= 500 ? 'error' : 'ok', { extraAttributes, events });
+  handle.finish({ status: statusCode, route, error: options?.error, aborted: options?.aborted });
 }

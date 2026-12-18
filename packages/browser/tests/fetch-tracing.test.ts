@@ -74,7 +74,9 @@ describe('FetchTracingIntegration', () => {
 
     expect(transport.spans).toHaveLength(1);
     const span = transport.spans[0];
-    expect(span.name).toBe('POST /api/users');
+    expect(span.name).toMatch(/^POST( \S+)?$/);
+    expect(span.name).not.toContain('/api/users');
+    expect(span.attributes['http.target']).toBe('/api/users');
     expect(span.status).toBe('ok');
     expect(span.attributes['http.method']).toBe('POST');
     expect(span.attributes['http.status_code']).toBe(200);
@@ -182,5 +184,77 @@ describe('FetchTracingIntegration', () => {
     integration.teardown();
 
     expect(globalThis.fetch).toBe(fetchMock);
+  });
+});
+
+describe('FetchTracingIntegration tracing contract', () => {
+  let integration: FetchTracingIntegration;
+  let transport: ReturnType<typeof createRecordingTransport>;
+  let originalFetch: typeof fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  const start = (rate = 1.0) => {
+    transport = createRecordingTransport();
+    hub.init({ service: 'test', transport, tracesSampleRate: rate });
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    integration = new FetchTracingIntegration({ propagationTargets: ['https://api.example.com'] });
+    integration.setup(createMockClient());
+  };
+
+  afterEach(async () => {
+    integration?.teardown();
+    globalThis.fetch = originalFetch;
+    await hub.close();
+    vi.restoreAllMocks();
+  });
+
+  it('records a client span named with the method and host, never the path or query', async () => {
+    start();
+    await fetch('https://api.example.com/v1/users/42?token=abc', { method: 'POST' });
+    const span = transport.spans[0];
+    expect(span.kind).toBe('client');
+    expect(span.name).toBe('POST api.example.com');
+    expect(span.name).not.toContain('42');
+    expect(span.attributes['http.target']).toBe('/v1/users/42');
+    expect(span.parentSpanId).toBeUndefined();
+  });
+
+  it('an unsampled request still sends a valid traceparent: real span id, flag 00, nothing exported', async () => {
+    start(0);
+    await fetch('https://api.example.com/v1/things');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const tp = new Headers(init.headers).get('traceparent')!;
+    expect(tp).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+    expect(tp).not.toContain('0000000000000000');
+    expect(transport.spans).toHaveLength(0);
+  });
+
+  it('a sampled request sends flag 01 with the id of the exported span', async () => {
+    start(1);
+    await fetch('https://api.example.com/v1/things');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const tp = new Headers(init.headers).get('traceparent')!;
+    expect(tp).toBe(`00-${transport.spans[0].traceId}-${transport.spans[0].spanId}-01`);
+  });
+
+  it('sends the ot=th tracestate with the traceparent when the rate is below 1', async () => {
+    start(0.999999);
+    for (let i = 0; i < 20 && transport.spans.length === 0; i++) await fetch('https://api.example.com/x');
+    const calls = fetchMock.mock.calls;
+    const kept = calls.find((c) => transport.spans.some((s) => (c[1] as RequestInit).headers && new Headers((c[1] as RequestInit).headers).get('traceparent')?.includes(s.spanId)));
+    expect(kept).toBeDefined();
+    expect(new Headers((kept![1] as RequestInit).headers).get('tracestate')).toMatch(/^ot=th:/);
+    expect(transport.spans[0].traceState).toMatch(/^ot=th:/);
+  });
+
+  it('records the failure as an exception event', async () => {
+    start();
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(fetch('https://api.example.com/v1/x')).rejects.toThrow();
+    const span = transport.spans[0];
+    expect(span).toMatchObject({ status: 'error', statusMessage: 'Failed to fetch' });
+    expect(span.events!.find((e) => e.name === 'exception')!.attributes).toMatchObject({ 'exception.type': 'TypeError' });
   });
 });

@@ -1,19 +1,18 @@
 import type { ClientOptions } from '@logtide/types';
 import {
   hub,
-  Scope,
   ConsoleIntegration,
   GlobalErrorIntegration,
-  generateTraceId,
-  parseTraceparent,
-  createTraceparent,
+  startServerSpan,
+  getServerSpan,
+  traceHeadersFor,
 } from '@logtide/core';
-import type { SpanEvent } from '@logtide/core';
 
 interface HandleInput {
   event: {
     request: Request;
     url: URL;
+    route?: { id: string | null };
     locals: Record<string, unknown>;
   };
   resolve: (event: unknown) => Promise<Response>;
@@ -27,8 +26,12 @@ interface HandleErrorInput {
     route?: { id: string | null };
     locals?: Record<string, unknown>;
   };
+  /** SvelteKit 2 only. */
   status?: number;
+  /** SvelteKit 2 only. */
   message?: string;
+  /** SvelteKit 3 only: `unknown`, `app`, `framework` or `validation`. */
+  kind?: string;
 }
 
 interface HandleFetchInput {
@@ -37,21 +40,6 @@ interface HandleFetchInput {
   };
   request: Request;
   fetch: typeof globalThis.fetch;
-}
-
-function breadcrumbsToEvents(scope: Scope): SpanEvent[] {
-  return scope.getBreadcrumbs().map((b) => ({
-    name: b.message,
-    timestamp: b.timestamp,
-    attributes: {
-      'breadcrumb.type': b.type,
-      ...(b.category ? { 'breadcrumb.category': b.category } : {}),
-      ...(b.level ? { 'breadcrumb.level': b.level } : {}),
-      ...Object.fromEntries(
-        Object.entries(b.data ?? {}).map(([k, v]) => [`data.${k}`, String(v)])
-      ),
-    },
-  }));
 }
 
 /**
@@ -80,109 +68,33 @@ export function logtideHandle(options: ClientOptions) {
     const client = hub.getClient();
     if (!client) return resolve(event);
 
-    // Extract trace context
-    const traceparent = event.request.headers.get('traceparent');
-    let traceId: string;
-    let parentSpanId: string | undefined;
-
-    if (traceparent) {
-      const ctx = parseTraceparent(traceparent);
-      if (ctx) {
-        traceId = ctx.traceId;
-        parentSpanId = ctx.parentSpanId;
-      } else {
-        traceId = generateTraceId();
-      }
-    } else {
-      traceId = generateTraceId();
-    }
-
-    const scope = client.createScope(traceId);
-    const method = event.request.method;
-    const pathname = event.url.pathname;
-
-    // Capture extra request metadata
-    const userAgent = event.request.headers.get('user-agent');
-    const forwardedFor = event.request.headers.get('x-forwarded-for');
-    const queryString = event.url.search;
-
-    const startTime = Date.now();
-
-    const span = client.startSpan({
-      name: `${method} ${pathname}`,
-      traceId,
-      parentSpanId,
-      attributes: {
-        'http.method': method,
-        'http.url': event.url.href,
-        'http.target': pathname,
-        ...(userAgent ? { 'http.user_agent': userAgent } : {}),
-        ...(forwardedFor ? { 'net.peer.ip': forwardedFor } : {}),
-        ...(queryString ? { 'http.query_string': queryString } : {}),
-      },
+    const handle = startServerSpan({
+      method: event.request.method,
+      path: event.url.pathname,
+      url: event.url.href,
+      query: event.url.search || undefined,
+      headers: event.request.headers,
+      clientIp: event.request.headers.get('x-forwarded-for') ?? undefined,
     });
-
-    scope.spanId = span.spanId;
+    if (!handle) return resolve(event);
 
     // Make scope available in locals
-    event.locals.__logtideScope = scope;
-    event.locals.__logtideSpanId = span.spanId;
-
-    scope.addBreadcrumb({
-      type: 'http',
-      category: 'request',
-      message: `${method} ${pathname}`,
-      timestamp: Date.now(),
-      data: { method, url: event.url.href, ...(userAgent ? { userAgent } : {}) },
-    });
+    event.locals.__logtideScope = handle.scope;
+    event.locals.__logtideSpanId = handle.spanId;
 
     try {
       const response = await resolve(event);
 
-      const durationMs = Date.now() - startTime;
-
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `${response.status} request`,
-        level: response.status >= 500 ? 'error' : response.status >= 400 ? 'warn' : 'info',
-        timestamp: Date.now(),
-        data: { status: response.status, duration_ms: durationMs },
-      });
-
-      client.finishSpan(span.spanId, response.status >= 500 ? 'error' : 'ok', {
-        extraAttributes: {
-          'http.status_code': response.status,
-          'duration_ms': durationMs,
-        },
-        events: breadcrumbsToEvents(scope),
-      });
+      handle.finish({ status: response.status, route: event.route?.id ?? undefined });
 
       // Inject traceparent into response
       const newResponse = new Response(response.body, response);
-      newResponse.headers.set('traceparent', createTraceparent(traceId, span.spanId, true));
+      newResponse.headers.set('traceparent', handle.traceparent);
       return newResponse;
     } catch (error) {
-      const durationMs = Date.now() - startTime;
+      handle.finish({ status: 500, route: event.route?.id ?? undefined, error });
 
-      scope.addBreadcrumb({
-        type: 'http',
-        category: 'response',
-        message: `500 request`,
-        level: 'error',
-        timestamp: Date.now(),
-        data: { status: 500, duration_ms: durationMs },
-      });
-
-      client.finishSpan(span.spanId, 'error', {
-        extraAttributes: {
-          'http.status_code': 500,
-          'duration_ms': durationMs,
-        },
-        events: breadcrumbsToEvents(scope),
-      });
-
-      client.captureError(error, {}, scope);
+      client.captureError(error, {}, handle.scope);
       throw error;
     }
   };
@@ -190,15 +102,34 @@ export function logtideHandle(options: ClientOptions) {
 
 /**
  * SvelteKit `handleError` hook — captures unexpected errors with route context.
+ *
+ * SvelteKit 3 also runs the hook for expected errors: `error(...)` thrown by the
+ * app, its own 404s and invalid input. Those are answers, not failures, and are
+ * not captured (a 5xx generated by SvelteKit itself is).
  */
 export function logtideHandleError() {
-  return ({ error, event, status, message }: HandleErrorInput) => {
+  return ({ error, event, kind, ...input }: HandleErrorInput) => {
     const client = hub.getClient();
     if (!client) return;
+
+    let { status, message } = input;
+    if (kind === 'unknown') {
+      status ??= 500;
+      message ??= 'Internal Error';
+    } else if (kind !== undefined) {
+      const caught = error as { status?: number; message?: string } | undefined;
+      status ??= caught?.status;
+      message ??= caught?.message;
+      if (kind !== 'framework' || (status ?? 500) < 500) return;
+    }
 
     const scope = event
       ? (((event as Record<string, unknown>).locals as Record<string, unknown>)?.__logtideScope as ReturnType<typeof client.createScope> | undefined)
       : undefined;
+
+    // SvelteKit turns the error into a 500 response and resolve() returns it, so
+    // this is where the request span learns about the exception
+    getServerSpan(scope)?.recordException(error);
 
     // Extract route info
     const routeId = event?.route?.id ?? undefined;
@@ -224,12 +155,18 @@ export function logtideHandleError() {
 export function logtideHandleFetch() {
   return async ({ event, request, fetch }: HandleFetchInput): Promise<Response> => {
     const locals = (event as Record<string, unknown>).locals as Record<string, unknown> | undefined;
-    const scope = locals?.__logtideScope as { traceId: string; spanId?: string } | undefined;
+    const scope = locals?.__logtideScope as
+      | { traceId: string; spanId?: string; sampled?: boolean; traceState?: string }
+      | undefined;
 
     if (scope) {
-      const headers = new Headers(request.headers);
-      headers.set('traceparent', createTraceparent(scope.traceId, scope.spanId ?? '0000000000000000', true));
-      request = new Request(request, { headers });
+      // The request span's id and its true sampled flag; nothing when the scope has no span
+      const traceHeaders = traceHeadersFor(scope);
+      if (traceHeaders.traceparent) {
+        const headers = new Headers(request.headers);
+        for (const [name, value] of Object.entries(traceHeaders)) headers.set(name, value);
+        request = new Request(request, { headers });
+      }
     }
 
     const client = hub.getClient();
