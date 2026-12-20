@@ -98,6 +98,12 @@ scope.setTag('userId', '123');
 client.captureLog('info', 'Request handled', {}, scope);
 client.captureError(new Error('oops'), {}, scope);
 
+// The end user: logs carry it as metadata.user, and a server span copies it
+// to enduser.id (plus user.email / user.name when set) when it finishes.
+// Tags set on the scope are copied to the server span too, without overriding
+// attributes already set on it.
+scope.setUser({ id: 'u_123', email: 'a@b.c', username: 'alice' });
+
 await client.close();
 ```
 
@@ -111,6 +117,7 @@ await client.close();
 | `service` | `string` | **required** | Service name for log attribution |
 | `environment` | `string` | — | Environment (e.g. `production`, `staging`) |
 | `release` | `string` | — | Release / version identifier |
+| `hostname` | `string` | `os.hostname()` on Node | Host name sent as the top-level `hostname` of every log and as `host.name` on exported spans. Browsers and edge runtimes send none unless you set it; `''` sends none anywhere |
 | `batchSize` | `number` | `100` | Logs to batch before sending |
 | `flushInterval` | `number` | `5000` | Auto-flush interval in ms |
 | `maxBufferSize` | `number` | `10000` | Max logs in buffer before dropping |

@@ -77,6 +77,9 @@ All options are set in `nuxt.config.ts` under the `logtide` key:
 | `environment` | `string` | — | Environment (e.g. `production`, `staging`) |
 | `release` | `string` | — | Release / version identifier |
 | `debug` | `boolean` | `false` | Enable debug logging |
+| `ignorePaths` | `string[]` | `[]` | Paths that get no span and no request log, such as health checks. Exact match on the path, query string excluded. Strings only: the options travel through the serialized runtime config |
+| `trustIncomingTraceContext` | `boolean` | `true` | `false` always starts a new trace and ignores an incoming `traceparent`. A function is not supported here |
+| `hostname` | `string` | `os.hostname()` | Host name sent as `hostname` on every log and `host.name` on spans |
 
 ---
 

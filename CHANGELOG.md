@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ignorePaths`** for the server integrations (`@logtide/express`, `fastify`, `hono`, `elysia`, `sveltekit`, `nuxt` and `instrumentRequest` of `@logtide/nextjs`; the check lives in `startServerSpan` of `@logtide/core`). Strings match the path exactly, RegExps are tested against it; nothing is ignored by default. An ignored request gets no span and no request log, and the handler still gets its scope (`logtideScope`, `logtideTraceId`) on an unsampled trace, so logs correlate and outgoing calls carry `traceparent` flag `00`. Nuxt takes strings only, as the module options are serialized.
+- **`trustIncomingTraceContext`** on the same integrations: `true` (default) keeps today's behaviour, `false` starts a new trace and ignores an incoming `traceparent` and `tracestate`, a function gets `{ method, path, headers, header(name) }` and decides per request.
+- **Body marker** in `@logtide/fastify` and `@logtide/express`: a captured body over the limit is stored as the valid JSON `{"_truncated":true,"_size":<chars>,"_preview":"<first chars>"}` instead of being cut in the middle (the cut text was not JSON and the server redacted it whole). New options `maxBodyLength` (default 4096, the old limit) and `bodyPreviewLength` (default 512, 0 leaves the preview out; it is user data). Bodies under the limit are unchanged. `captureBody()` in `@logtide/core` is the shared helper.
+- **`includeResponseBody`** for `@logtide/express`, as in Fastify: reads the body of `res.send()` / `res.json()` when the response is JSON or text, with no extra copy. Streamed responses are not captured.
+- **`scope.setUser({ id, email?, username?, ... })`** in `@logtide/core`. Logs carry it as `metadata.user`; a server span copies it to `enduser.id` (plus `user.email` and `user.name` when set) when it finishes, and also copies the scope tags, without overriding attributes already set on the span.
+- **Host name**: on Node runtimes every log carries a top-level `hostname` and exported spans a `host.name` resource attribute, from `os.hostname()` (read at runtime, so browser and edge bundles are unaffected; Node before 20.16 falls back to `HOSTNAME` / `COMPUTERNAME`). The `hostname` init option overrides it, `''` sends none.
+- **`browser.ignoreBots`** (default `true`) in `@logtide/browser`: no fetch spans and no `traceparent` header for crawlers, prerenderers and headless browsers (Googlebot including its smartphone renderer, Google-InspectionTool, bingbot, AdsBot, YandexBot, DuckDuckBot, Baiduspider, facebookexternalhit, HeadlessChrome, Lighthouse and more) or when `navigator.webdriver` is true, because the Googlebot renderer has deterministic random ids and reuses one trace id for weeks. Error capture and breadcrumbs stay on. `isBotUserAgent()`, `isBotEnvironment()` and `isBotTracingSuppressed()` are exported, and the Angular interceptor honours it.
+- **`fetchTracing.sanitizeUrl`** in `@logtide/browser`: `(url: URL) => string | URL` applied to `http.url` and `http.target` of fetch spans, to strip tokens in paths. The request itself is not changed; if the function throws only the origin is recorded. Default: unchanged.
+
 ## [0.14.0] - 2026-12-17
 
 Spans now follow the OTLP/JSON and trace explorer contract of LogTide 1.9: operations are grouped by a low cardinality name, sampling is decided once per trace, and errors travel with the span. Several fixes are behaviour changes, listed under Changed.
