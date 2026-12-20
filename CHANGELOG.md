@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`trustIncomingTraceContext: 'ignore-bots'`** on the server integrations (`express`, `fastify`, `hono`, `elysia`, `sveltekit`, `nuxt`, `nextjs`): trust an incoming `traceparent` unless the `User-Agent` is a known crawler or headless browser. Implemented once in `startServerSpan` of `@logtide/core`. The default stays `true`.
+- **`isBotUserAgent()` is exported by `@logtide/core`**, so backends no longer need `@logtide/browser` for `trustIncomingTraceContext: ({ header }) => !isBotUserAgent(header('user-agent'))`. `@logtide/browser` re-exports it; `isBotEnvironment()` and the other `navigator` based helpers stay there.
+- **Body capture helpers in `@logtide/core`**: `captureRequestBody()`, `captureResponseBody()`, `isCapturableContentType()` and `captureBodySize()`, shared by `@logtide/express` and `@logtide/fastify`.
+
+### Changed
+
+- **`@logtide/fastify` body capture now filters by content type** (behaviour change). `includeRequestBody` and `includeResponseBody` only capture JSON (`application/json`, `+json`) and text (`text/*`, except `text/event-stream`) bodies, as `@logtide/express` already did for responses. A PDF or file download sent as a Buffer, a stream, a form or a multipart body is no longer put on the span. A Buffer with a JSON or text type is decoded as UTF-8. Apps that relied on capturing other types lose that attribute.
+- **`@logtide/express` `includeRequestBody` follows the same content type rule** (behaviour change): form (`application/x-www-form-urlencoded`), multipart and binary request bodies, and bodies without a content type, are no longer captured. Response capture also skips `text/event-stream` and already compressed Buffers (`content-encoding` other than `identity`).
+- **Oversized request bodies are decided before serializing** in `@logtide/express` and `@logtide/fastify`: a `content-length` over `maxBodyLength` goes straight to the marker `{"_truncated":true,"_size":N}`, with `N` the byte length from the header and no `_preview`, instead of running `JSON.stringify` on a body that can be tens of MB. Bodies without a `content-length` (chunked) and strings or Buffers keep the preview as before.
+- **Spans buffered in the browser are exported when the page goes away.** On `pagehide` and when the page becomes hidden, `@logtide/browser` now exports the pending spans as well as the logs, with `fetch(..., { keepalive: true })`. The batch is split into bodies under 60 KB in total; what does not fit (a single span over the limit, or the part over the budget) goes out as a normal request. Spans still in flight (not finished yet) are not touched: ending them early would record wrong durations for a tab that may come back.
+
+### Fixed
+
+- **Hostname never reached storage on LogTide servers up to 1.9.1**: they strip the top-level `hostname` of the ingest body and only keep `metadata.hostname`. Every log now carries both; a `hostname` already in the metadata you pass is not overridden.
+- **`@logtide/express` `includeRequestBody` with `express.raw`** no longer records `{"type":"Buffer","data":[...]}`: a Buffer is decoded as text when its content type is JSON or text, and not captured otherwise.
+- **`visibilitychange` listener of the browser offline transport** was never removed on `destroy()`; it is now.
+
 ## [0.14.1] - 2026-12-20
 
 ### Added

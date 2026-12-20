@@ -145,7 +145,7 @@ Captured metadata includes:
 
 Manually instrument a request you handle yourself, for example in a custom server (creates a server span and a scope). A valid inbound `traceparent` becomes the parent and its sampled flag is followed.
 
-`options.ignorePaths` (`(string | RegExp)[]`, default none: no span and no request log for those paths, the scope is still returned) and `options.trustIncomingTraceContext` (`boolean | (request) => boolean`, default `true`: `false` starts a new trace) work as in the other server packages.
+`options.ignorePaths` (`(string | RegExp)[]`, default none: no span and no request log for those paths, the scope is still returned) and `options.trustIncomingTraceContext` (`boolean | 'ignore-bots' | (request) => boolean`, default `true`: `false` starts a new trace, `'ignore-bots'` trusts the incoming one unless the user agent is a known bot) work as in the other server packages.
 
 ```typescript
 import { instrumentRequest, finishRequest } from '@logtide/nextjs/server';
