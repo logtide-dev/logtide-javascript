@@ -1,18 +1,36 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { ClientOptions } from '@logtide/types';
-import type { Scope, SpanAttributes } from '@logtide/core';
+import type { Scope, ServerSpanOptions, SpanAttributes } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
   GlobalErrorIntegration,
   startServerSpan,
   getServerSpan,
+  captureBody,
   joinRoutePath,
   maskIdSegments,
 } from '@logtide/core';
 
-export interface LogtideExpressOptions extends ClientOptions {
+export interface LogtideExpressOptions extends ClientOptions, ServerSpanOptions {
   includeRequestBody?: boolean;
+  /**
+   * Capture the response body of `res.send()` / `res.json()` when its content type
+   * is JSON or text. Streamed responses (`res.write`, `pipe`, `sendFile`) and
+   * other content types are not captured. No redaction is applied.
+   */
+  includeResponseBody?: boolean;
+  /**
+   * Largest captured body kept as is, in characters (default 4096). A longer one
+   * is stored as a valid JSON marker `{"_truncated":true,"_size":N,"_preview":"…"}`
+   * instead of being cut in the middle.
+   */
+  maxBodyLength?: number;
+  /**
+   * Characters of an oversized body kept as `_preview` in that marker (default 512,
+   * 0 keeps none). The preview is user data: keep it short.
+   */
+  bodyPreviewLength?: number;
   includeRequestHeaders?: boolean | string[];
 }
 
@@ -39,6 +57,12 @@ function routeTemplate(req: Request): string | undefined {
   const path = req.route?.path as unknown;
   if (typeof path !== 'string') return undefined;
   return joinRoutePath(maskIdSegments(req.baseUrl), path);
+}
+
+/** JSON and text content types: the only response bodies worth capturing. */
+function isTextual(contentType: unknown): boolean {
+  const value = Array.isArray(contentType) ? contentType[0] : contentType;
+  return typeof value === 'string' && /^\s*(text\/|application\/(?:[\w.+-]*\+)?json)/i.test(value);
 }
 
 /**
@@ -83,6 +107,8 @@ export function logtide(options: LogtideExpressOptions) {
       query: queryIndex >= 0 ? fullUrl.slice(queryIndex) : undefined,
       headers: req.headers,
       clientIp: req.ip,
+      ignorePaths: options.ignorePaths,
+      trustIncomingTraceContext: options.trustIncomingTraceContext,
     });
     if (!handle) {
       next();
@@ -112,6 +138,18 @@ export function logtide(options: LogtideExpressOptions) {
     // Inject traceparent into response eagerly (headers must be set before response is sent)
     res.setHeader('traceparent', handle.traceparent);
 
+    // res.send() / res.json() hand over the whole body, before any compression
+    // layer sees it, so it is read from there. The body is only referenced, never
+    // copied, until the response completes and it is known to be JSON or text.
+    let responseBody: string | Uint8Array | undefined;
+    if (options.includeResponseBody) {
+      const originalSend = res.send;
+      res.send = function send(this: Response, body?: unknown) {
+        if (typeof body === 'string' || body instanceof Uint8Array) responseBody = body;
+        return originalSend.call(this, body as never);
+      } as Response['send'];
+    }
+
     // Finish the span exactly once: when the response completes, or when the
     // connection closes before it did (client abort).
     const complete = (aborted: boolean) => {
@@ -127,10 +165,20 @@ export function logtide(options: LogtideExpressOptions) {
         try {
           const bodyStr = JSON.stringify(req.body);
           if (bodyStr && bodyStr !== '{}' && bodyStr !== 'null') {
-            extraAttributes['http.request_body'] = bodyStr.slice(0, 4096);
+            extraAttributes['http.request_body'] = captureBody(bodyStr, options)!;
           }
         } catch {
           // Ignore stringification errors for circular structures
+        }
+      }
+
+      // Opt-in response body capture
+      if (responseBody !== undefined && isTextual(res.getHeader('content-type'))) {
+        try {
+          const captured = captureBody(responseBody, options);
+          if (captured) extraAttributes['http.response_body'] = captured;
+        } catch {
+          // never break the response over a capture error
         }
       }
 
