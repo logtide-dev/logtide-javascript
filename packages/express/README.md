@@ -114,8 +114,21 @@ All `ClientOptions` from `@logtide/core` are supported:
 | `release` | `string` | — | Release / version identifier |
 | `debug` | `boolean` | `false` | Enable debug logging |
 | `tracesSampleRate` | `number` | `1.0` | Sample rate for traces (0.0 to 1.0) |
+| `ignorePaths` | `(string \| RegExp)[]` | `[]` | Paths that get no span and no request log, such as health checks. A string matches the path exactly (query string excluded), a RegExp is tested against the path. The handler still gets its scope, on an unsampled trace |
+| `trustIncomingTraceContext` | `boolean \| (request) => boolean` | `true` | Join an incoming `traceparent` to this request's trace. `false` always starts a new trace; a function gets `{ method, path, headers, header(name) }` and decides per request |
+| `hostname` | `string` | `os.hostname()` | Host name sent as `hostname` on every log and `host.name` on spans. `''` sends none |
 
 See [`@logtide/core` README](../core/README.md) for the full list of options.
+
+Body and header capture, all opt-in:
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `includeRequestBody` | `boolean` | `false` | Capture the parsed request body into span attribute `http.request_body` (see `maxBodyLength`). No redaction is applied |
+| `includeResponseBody` | `boolean` | `false` | Capture the body of `res.send()` / `res.json()` into `http.response_body`, only when the response content type is JSON or text. Streamed responses (`res.write`, `pipe`, `sendFile`) are not captured. No redaction is applied |
+| `maxBodyLength` | `number` | `4096` | Largest captured body kept as is, in characters. A longer one is stored as the valid JSON marker `{"_truncated":true,"_size":<chars>,"_preview":"..."}` instead of being cut in the middle |
+| `bodyPreviewLength` | `number` | `512` | Characters of an oversized body kept as `_preview` in that marker. `0` leaves the preview out. The preview is user data: keep it short |
+| `includeRequestHeaders` | `boolean \| string[]` | `false` | Capture request headers (sensitive headers like `authorization`/`cookie` are always stripped). Pass an array to capture only specific headers |
 
 ---
 

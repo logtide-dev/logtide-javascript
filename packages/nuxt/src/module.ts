@@ -2,7 +2,20 @@ import { defineNuxtModule, addServerPlugin, addPlugin, addImports, createResolve
 import type { NuxtModule } from '@nuxt/schema';
 import type { ClientOptions } from '@logtide/types';
 
-export interface ModuleOptions extends Omit<ClientOptions, 'integrations' | 'transport'> {}
+export interface ModuleOptions extends Omit<ClientOptions, 'integrations' | 'transport'> {
+  /**
+   * Paths that get no server span and no request log (health checks). Exact
+   * match on the path, query string excluded. Strings only: the module options
+   * travel through the serialized runtime config, so RegExp is not available.
+   */
+  ignorePaths?: string[];
+  /**
+   * Join an incoming `traceparent` to this request's trace (default: true).
+   * `false` always starts a new trace. A predicate cannot travel through the
+   * serialized runtime config.
+   */
+  trustIncomingTraceContext?: boolean;
+}
 
 export default defineNuxtModule<ModuleOptions>({
   meta: {
@@ -36,7 +49,13 @@ export default defineNuxtModule<ModuleOptions>({
     };
 
     // Inject runtime config so plugins can read it
-    nuxt.options.runtimeConfig.logtide = { ...shared };
+    // Server-only settings stay out of the public config
+    nuxt.options.runtimeConfig.logtide = {
+      ...shared,
+      hostname: options.hostname,
+      ignorePaths: options.ignorePaths,
+      trustIncomingTraceContext: options.trustIncomingTraceContext,
+    };
     nuxt.options.runtimeConfig.public.logtide = { ...shared };
 
     // Register server plugin (Nitro hooks)

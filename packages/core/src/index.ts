@@ -22,7 +22,7 @@ export type {
 // Core classes
 export { LogtideClient } from './client';
 export { hub } from './hub';
-export { Scope } from './scope';
+export { Scope, type ScopeUser } from './scope';
 export { SpanManager, type StartSpanOptions, type FinishSpanOptions } from './span-manager';
 export { BreadcrumbBuffer } from './breadcrumb-buffer';
 export { startChildSpan, finishChildSpan, withSpan } from './child-span';
@@ -44,9 +44,12 @@ export {
   joinRoutePath,
   maskIdSegments,
   getServerSpan,
+  isIgnoredPath,
   ServerSpan,
   type ServerSpanInit,
   type ServerSpanFinish,
+  type ServerSpanOptions,
+  type IncomingRequestInfo,
   type InboundContext,
   type HeaderSource,
 } from './server-span';
@@ -65,6 +68,13 @@ export { BatchTransport, type BatchTransportOptions } from './transport/batch';
 export { serializeError, type StructuredException, type StructuredStackFrame } from './utils/error-serializer';
 export { generateTraceId, generateSpanId } from './utils/trace-id';
 export { nowMs } from './utils/clock';
+export { detectHostname } from './utils/hostname';
+export {
+  captureBody,
+  DEFAULT_MAX_BODY_LENGTH,
+  DEFAULT_BODY_PREVIEW_LENGTH,
+  type BodyCaptureOptions,
+} from './utils/body';
 export { shouldSampleTrace, samplingThreshold, rateTraceState } from './utils/sampling';
 export { exceptionAttributes, exceptionMessage } from './utils/exception';
 export { CircuitBreaker } from './utils/circuit-breaker';

@@ -102,6 +102,8 @@ Every `HttpClient` request is automatically:
 
 1. **Traced** — a client span is created for each request, in a trace of its own, named `{METHOD} {host}` (e.g. `GET api.example.com`; path and query stay out of the name and live in `http.url`). Unsubscribing before the response ends the span with `http.request.cancelled`
 2. **Propagated** — `traceparent` (the id of that span and its real sampled flag) and `tracestate` are injected into outgoing requests
+
+For crawlers and headless browsers (`browser.ignoreBots`, on by default) steps 1 and 2 are skipped; breadcrumbs and error capture stay on.
 3. **Breadcrumbed** — HTTP requests and errors are recorded as breadcrumbs
 4. **Error-captured** — HTTP errors (4xx, 5xx) are sent to LogTide with:
    - HTTP method, URL, status code

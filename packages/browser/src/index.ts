@@ -10,6 +10,9 @@ export {
 // from the root pulls a static `import ... from 'react'` into every consumer,
 // and non-React apps cannot even resolve it in dev.
 
+// Crawler detection
+export { isBotUserAgent, isBotEnvironment, isBotTracingSuppressed } from './bots';
+
 // Session
 export { getSessionId, resetSessionId } from './session';
 

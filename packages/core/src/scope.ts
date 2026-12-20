@@ -1,6 +1,15 @@
 import type { Breadcrumb, Span } from '@logtide/types';
 import { BreadcrumbBuffer } from './breadcrumb-buffer';
 
+/** The end user a scope belongs to. Extra keys are kept and sent with logs. */
+export interface ScopeUser {
+  id?: string | number;
+  email?: string;
+  username?: string;
+  ip?: string;
+  [key: string]: unknown;
+}
+
 /** Request-scoped context carrying trace_id, breadcrumbs, tags, and spans. */
 export class Scope {
   traceId: string;
@@ -12,6 +21,7 @@ export class Scope {
   sessionId?: string;
   service?: string;
   tags: Record<string, string> = {};
+  user?: ScopeUser;
   extras: Record<string, unknown> = {};
   private breadcrumbs: BreadcrumbBuffer;
   private spans: Span[] = [];
@@ -33,6 +43,16 @@ export class Scope {
 
   setTag(key: string, value: string): this {
     this.tags[key] = value;
+    return this;
+  }
+
+  /**
+   * Set the end user. Logs carry it as `metadata.user`, and a server span copies
+   * it to `enduser.id` (plus `user.email` / `user.name` when set) as it finishes.
+   * Pass null or undefined to clear it.
+   */
+  setUser(user: ScopeUser | null | undefined): this {
+    this.user = user ? { ...user } : undefined;
     return this;
   }
 
@@ -61,6 +81,7 @@ export class Scope {
     this.breadcrumbs.clear();
     this.spans = [];
     this.tags = {};
+    this.user = undefined;
     this.extras = {};
   }
 
@@ -72,6 +93,7 @@ export class Scope {
     scope.sessionId = this.sessionId;
     scope.service = this.service;
     scope.tags = { ...this.tags };
+    scope.user = this.user ? { ...this.user } : undefined;
     scope.extras = { ...this.extras };
     for (const bc of this.breadcrumbs.getAll()) {
       scope.addBreadcrumb(bc);

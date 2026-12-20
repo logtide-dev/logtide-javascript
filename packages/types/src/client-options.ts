@@ -19,6 +19,12 @@ export interface ClientOptions {
   environment?: string;
   /** Release / version identifier */
   release?: string;
+  /**
+   * Host name sent as `hostname` on every log and `host.name` on spans. On
+   * Node runtimes it defaults to `os.hostname()`; other runtimes send none.
+   * Pass an empty string to send no host name at all.
+   */
+  hostname?: string;
   /** Batch size before flushing (default: 100) */
   batchSize?: number;
   /** Flush interval in ms (default: 5000) */

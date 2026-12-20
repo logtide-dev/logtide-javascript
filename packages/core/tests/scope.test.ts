@@ -84,3 +84,20 @@ describe('Scope', () => {
     expect(scope.tags.env).toBe('dev');
   });
 });
+
+describe('Scope user', () => {
+  it('sets, copies on clone, clears and resets', () => {
+    const scope = new Scope('t');
+    scope.setUser({ id: 7, email: 'a@b.c', role: 'admin' });
+    expect(scope.user).toEqual({ id: 7, email: 'a@b.c', role: 'admin' });
+
+    const cloned = scope.clone();
+    cloned.setUser({ id: 8 });
+    expect(scope.user?.id).toBe(7);
+
+    scope.setUser(null);
+    expect(scope.user).toBeUndefined();
+    scope.setUser({ id: 1 }).clear();
+    expect(scope.user).toBeUndefined();
+  });
+});

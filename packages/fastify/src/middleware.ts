@@ -1,17 +1,30 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { ClientOptions } from '@logtide/types';
-import type { Scope, ServerSpan, SpanAttributes } from '@logtide/core';
+import type { Scope, ServerSpan, ServerSpanOptions, SpanAttributes } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
   GlobalErrorIntegration,
   startServerSpan,
+  captureBody,
 } from '@logtide/core';
 import fp from 'fastify-plugin';
 
-export interface LogtideFastifyOptions extends ClientOptions {
+export interface LogtideFastifyOptions extends ClientOptions, ServerSpanOptions {
   includeRequestBody?: boolean;
   includeResponseBody?: boolean;
+  /**
+   * Largest captured body kept as is, in characters (default 4096). A longer one
+   * is stored as a valid JSON marker `{"_truncated":true,"_size":N,"_preview":"…"}`
+   * instead of being cut in the middle.
+   */
+  maxBodyLength?: number;
+  /**
+   * Characters of an oversized body kept as `_preview` in that marker (default 512,
+   * 0 keeps none). The preview is user data: keep it short.
+   */
+  bodyPreviewLength?: number;
+
   includeRequestHeaders?: boolean | string[];
 }
 
@@ -75,6 +88,8 @@ export const logtide = fp(
         query: queryIndex >= 0 ? request.url.slice(queryIndex) : undefined,
         headers: request.headers,
         clientIp: request.ip,
+        ignorePaths: options.ignorePaths,
+        trustIncomingTraceContext: options.trustIncomingTraceContext,
       });
       if (!handle) return;
 
@@ -106,9 +121,9 @@ export const logtide = fp(
       fastify.addHook('onSend', async (request: FastifyRequest, _reply: FastifyReply, payload: unknown) => {
         try {
           if (typeof payload === 'string') {
-            (request as { __logtideResponseBody?: string }).__logtideResponseBody = payload.slice(0, 4096);
+            (request as { __logtideResponseBody?: string }).__logtideResponseBody = captureBody(payload, options);
           } else if (Buffer.isBuffer(payload)) {
-            (request as { __logtideResponseBody?: string }).__logtideResponseBody = payload.toString('utf8').slice(0, 4096);
+            (request as { __logtideResponseBody?: string }).__logtideResponseBody = captureBody(payload, options);
           }
         } catch {
           // Ignore capture errors (e.g. streams) — never break the response.
@@ -128,7 +143,7 @@ export const logtide = fp(
         try {
           const bodyStr = JSON.stringify((request as unknown as { body?: unknown }).body);
           if (bodyStr && bodyStr !== '{}' && bodyStr !== 'null') {
-            extraAttributes['http.request_body'] = bodyStr.slice(0, 4096);
+            extraAttributes['http.request_body'] = captureBody(bodyStr, options)!;
           }
         } catch {
           // Ignore stringification errors for circular structures

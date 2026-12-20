@@ -32,6 +32,16 @@ export interface BrowserOptions {
    * header. Default scope: same-origin requests only.
    */
   fetchTracing?: boolean | FetchTracingOptions;
+
+  /**
+   * Turn off span creation and trace-header propagation (fetch tracing) for
+   * crawlers, prerenderers and headless browsers: a known bot user agent
+   * (Googlebot and its smartphone renderer, Google-InspectionTool, bingbot,
+   * AdsBot, YandexBot, DuckDuckBot, Baiduspider, facebookexternalhit,
+   * HeadlessChrome, Lighthouse, ...) or `navigator.webdriver`. Error capture
+   * stays on. Default: true. See `isBotEnvironment()`.
+   */
+  ignoreBots?: boolean;
 }
 
 export interface FetchTracingOptions {
@@ -42,6 +52,15 @@ export interface FetchTracingOptions {
   propagationTargets?: (string | RegExp)[];
   /** URL patterns never traced (the LogTide API is always excluded). */
   denyUrls?: (string | RegExp)[];
+  /**
+   * Rewrite the URL before it is recorded as `http.url` / `http.target`, for
+   * example to strip a token from the path. Receives a copy of the request URL;
+   * return the URL to record. If it throws, only the origin is recorded.
+   * Default: the URL as it is. The request itself is never changed.
+   */
+  sanitizeUrl?: (url: URL) => string | URL;
+  /** Skip tracing for crawlers and headless browsers (default: true). Set from `browser.ignoreBots`. */
+  ignoreBots?: boolean;
 }
 
 export interface ClickBreadcrumbOptions {

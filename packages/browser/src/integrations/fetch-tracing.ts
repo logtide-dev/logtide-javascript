@@ -1,6 +1,7 @@
 import type { Integration, Client } from '@logtide/types';
 import { hub, generateTraceId, traceHeadersFor, httpClientSpanName } from '@logtide/core';
 import type { FetchTracingOptions } from '../types';
+import { isBotEnvironment } from '../bots';
 
 /**
  * Creates a client span for each matching `fetch` call and injects the W3C
@@ -26,11 +27,15 @@ export class FetchTracingIntegration implements Integration {
 
   private propagationTargets: (string | RegExp)[] | undefined;
   private denyUrls: (string | RegExp)[];
+  private sanitizeUrl: ((url: URL) => string | URL) | undefined;
+  private ignoreBots: boolean;
   private originalFetch: typeof fetch | null = null;
 
   constructor(options?: FetchTracingOptions & { apiUrl?: string }) {
     this.propagationTargets = options?.propagationTargets;
     this.denyUrls = [...(options?.denyUrls ?? [])];
+    this.sanitizeUrl = options?.sanitizeUrl;
+    this.ignoreBots = options?.ignoreBots !== false;
     if (options?.apiUrl) {
       this.denyUrls.push(options.apiUrl);
     }
@@ -41,6 +46,8 @@ export class FetchTracingIntegration implements Integration {
   // request also keeps the patch inert until the hub is initialised.
   setup(_client: Client): void {
     if (typeof globalThis.fetch !== 'function') return;
+    // A crawler's renderer has deterministic ids: no spans, and no traceparent on its requests
+    if (this.ignoreBots && isBotEnvironment()) return;
 
     this.originalFetch = globalThis.fetch;
     const original = this.originalFetch;
@@ -64,7 +71,7 @@ export class FetchTracingIntegration implements Integration {
       const method = (
         init?.method ?? (input instanceof Request ? input.method : 'GET')
       ).toUpperCase();
-      const target = self.pathOf(absolute);
+      const { url: recordedUrl, target } = self.recordedUrl(absolute);
       const traceId = generateTraceId();
       const startTime = Date.now();
 
@@ -74,7 +81,7 @@ export class FetchTracingIntegration implements Integration {
         kind: 'client',
         attributes: {
           'http.method': method,
-          'http.url': absolute,
+          'http.url': recordedUrl,
           'http.target': target,
           // Scope tags travel on spans the same way they travel on logs.
           ...hub.getScope().tags,
@@ -148,6 +155,30 @@ export class FetchTracingIntegration implements Integration {
       return new URL(absoluteUrl).pathname;
     } catch {
       return absoluteUrl;
+    }
+  }
+
+  /** What goes into `http.url` and `http.target`: the URL, run through `sanitizeUrl` when set. */
+  private recordedUrl(absoluteUrl: string): { url: string; target: string } {
+    if (!this.sanitizeUrl) return { url: absoluteUrl, target: this.pathOf(absoluteUrl) };
+    try {
+      const result = this.sanitizeUrl(new URL(absoluteUrl));
+      const url = typeof result === 'string' ? result : result.toString();
+      let target: string;
+      try {
+        target = new URL(url, absoluteUrl).pathname;
+      } catch {
+        target = url;
+      }
+      return { url, target };
+    } catch {
+      // a failing sanitizer must not leak the path it was meant to scrub
+      try {
+        const origin = new URL(absoluteUrl).origin;
+        return { url: origin + '/', target: '/' };
+      } catch {
+        return { url: '', target: '' };
+      }
     }
   }
 

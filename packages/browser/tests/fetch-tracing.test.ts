@@ -258,3 +258,94 @@ describe('FetchTracingIntegration tracing contract', () => {
     expect(span.events!.find((e) => e.name === 'exception')!.attributes).toMatchObject({ 'exception.type': 'TypeError' });
   });
 });
+
+describe('FetchTracingIntegration: sanitizeUrl and bots', () => {
+  let integration: FetchTracingIntegration;
+  let transport: ReturnType<typeof createRecordingTransport>;
+  let originalFetch: typeof fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const client: Client = { captureError: vi.fn(), captureLog: vi.fn(), addBreadcrumb: vi.fn() };
+
+  beforeEach(() => {
+    transport = createRecordingTransport();
+    hub.init({ service: 'test', transport, tracesSampleRate: 1.0 });
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterEach(async () => {
+    integration?.teardown();
+    globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
+    await hub.close();
+  });
+
+  it('records the URL as it is without sanitizeUrl', async () => {
+    integration = new FetchTracingIntegration();
+    integration.setup(client);
+    await fetch('/api/reset/tok123?x=1');
+    expect(transport.spans[0].attributes['http.url']).toContain('/api/reset/tok123?x=1');
+    expect(transport.spans[0].attributes['http.target']).toBe('/api/reset/tok123');
+  });
+
+  it('applies sanitizeUrl to http.url and http.target, not to the request', async () => {
+    integration = new FetchTracingIntegration({
+      sanitizeUrl: (url) => {
+        url.pathname = url.pathname.replace(/\/reset\/[^/]+/, '/reset/:token');
+        url.search = '';
+        return url;
+      },
+    });
+    integration.setup(client);
+    await fetch('/api/reset/tok123?x=1');
+
+    const attrs = transport.spans[0].attributes;
+    expect(attrs['http.url']).toMatch(/\/api\/reset\/:token$/);
+    expect(attrs['http.target']).toBe('/api/reset/:token');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/reset/tok123?x=1');
+  });
+
+  it('accepts a string result', async () => {
+    integration = new FetchTracingIntegration({ sanitizeUrl: (u) => `${u.origin}/redacted` });
+    integration.setup(client);
+    await fetch('/api/reset/tok123');
+    expect(transport.spans[0].attributes['http.url']).toMatch(/\/redacted$/);
+    expect(transport.spans[0].attributes['http.target']).toBe('/redacted');
+  });
+
+  it('falls back to the origin when sanitizeUrl throws', async () => {
+    integration = new FetchTracingIntegration({ sanitizeUrl: () => { throw new Error('bad'); } });
+    integration.setup(client);
+    await fetch('/api/reset/tok123');
+    const attrs = transport.spans[0].attributes;
+    expect(String(attrs['http.url'])).not.toContain('tok123');
+    expect(attrs['http.target']).toBe('/');
+  });
+
+  it('creates no span and sends no traceparent for a crawler by default', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' });
+    integration = new FetchTracingIntegration();
+    integration.setup(client);
+    expect(globalThis.fetch).toBe(fetchMock);
+    await fetch('/api/users');
+    expect(transport.spans).toHaveLength(0);
+    expect(fetchMock.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it('treats navigator.webdriver as a bot', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/120', webdriver: true });
+    integration = new FetchTracingIntegration();
+    integration.setup(client);
+    await fetch('/api/users');
+    expect(transport.spans).toHaveLength(0);
+  });
+
+  it('traces a crawler when ignoreBots is false', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Googlebot/2.1' });
+    integration = new FetchTracingIntegration({ ignoreBots: false });
+    integration.setup(client);
+    await fetch('/api/users');
+    expect(transport.spans).toHaveLength(1);
+  });
+});

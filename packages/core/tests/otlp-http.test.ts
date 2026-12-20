@@ -125,3 +125,12 @@ describe('OtlpHttpTransport', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('host.name resource attribute', () => {
+  it('is added when a hostname is given and absent otherwise', () => {
+    const attrs = (o?: { hostname?: string }) =>
+      toOtlpTracePayload([span()], 'svc', o).resourceSpans[0].resource.attributes;
+    expect(attrs({ hostname: 'web-1' })).toContainEqual({ key: 'host.name', value: { stringValue: 'web-1' } });
+    expect(attrs().some((a) => a.key === 'host.name')).toBe(false);
+  });
+});

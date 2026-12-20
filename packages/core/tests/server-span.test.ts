@@ -5,6 +5,7 @@ import {
   extractInboundContext,
   startServerSpan,
   traceHeadersFor,
+  getServerSpan,
   breadcrumbsToEvents,
   joinRoutePath,
   maskIdSegments,
@@ -269,5 +270,144 @@ describe('helpers', () => {
     expect(breadcrumbsToEvents([{ type: 'http', category: 'c', level: 'warn', message: 'm', timestamp: 5, data: { s: 1 } }])).toEqual([
       { name: 'm', timestamp: 5, attributes: { 'breadcrumb.type': 'http', 'breadcrumb.category': 'c', 'breadcrumb.level': 'warn', 'data.s': '1' } },
     ]);
+  });
+});
+
+describe('ignorePaths', () => {
+  it('records no span and no request log for an exact string match', () => {
+    const s = startServerSpan(req({}, { path: '/health', ignorePaths: ['/health'] }))!;
+    s.finish({ status: 500, logServerError: true });
+    expect(s.ignored).toBe(true);
+    expect(spans).toHaveLength(0);
+    expect(logs).toHaveLength(0);
+  });
+
+  it('matches RegExp patterns, also with the g flag across calls', () => {
+    const ignorePaths = [/^\/_next\//g];
+    for (let i = 0; i < 3; i++) {
+      const s = startServerSpan(req({}, { path: '/_next/static/a.js', ignorePaths }))!;
+      expect(s.ignored).toBe(true);
+    }
+  });
+
+  it('matches strings exactly, never as a prefix', () => {
+    const s = startServerSpan(req({}, { path: '/health/deep', ignorePaths: ['/health'] }))!;
+    expect(s.ignored).toBe(false);
+    s.finish({ status: 200 });
+    expect(spans).toHaveLength(1);
+  });
+
+  it('ignores nothing by default', () => {
+    const s = startServerSpan(req())!;
+    expect(s.ignored).toBe(false);
+  });
+
+  it('still gives handlers a scope with valid ids, on an unsampled trace', () => {
+    const s = startServerSpan(req({ traceparent: `00-${T}-${P}-01` }, { path: '/health', ignorePaths: ['/health'] }))!;
+    expect(s.traceId).toBe(T);
+    expect(s.scope.traceId).toBe(T);
+    expect(s.traceparent).toMatch(/^00-a{32}-[0-9a-f]{16}-00$/);
+    expect(traceHeadersFor(s.scope).traceparent).toBe(s.traceparent);
+    expect(getServerSpan(s.scope)).toBe(s);
+
+    // a child span of the ignored request is not exported either
+    const client = hub.getClient()!;
+    const child = client.startChildSpan('db', s.scope);
+    client.finishSpan(child.spanId);
+    expect(child.sampled).toBe(false);
+    expect(spans).toHaveLength(0);
+  });
+});
+
+describe('trustIncomingTraceContext', () => {
+  const headers = { traceparent: `00-${T}-${P}-01`, tracestate: 'v=1' };
+
+  it('false starts a new trace and drops the incoming parent and tracestate', () => {
+    const s = startServerSpan(req(headers, { trustIncomingTraceContext: false }))!;
+    s.finish({ status: 200 });
+    expect(spans[0].traceId).not.toBe(T);
+    expect(spans[0].parentSpanId).toBeUndefined();
+    expect(spans[0].traceState).not.toBe('v=1');
+  });
+
+  it('false also ignores an incoming sampled=00 flag', () => {
+    const s = startServerSpan(req({ traceparent: `00-${T}-${P}-00` }, { trustIncomingTraceContext: false }))!;
+    s.finish({ status: 200 });
+    expect(spans).toHaveLength(1);
+  });
+
+  it('true and undefined keep joining the incoming trace', () => {
+    for (const trust of [true, undefined]) {
+      spans.length = 0;
+      startServerSpan(req(headers, { trustIncomingTraceContext: trust }))!.finish({ status: 200 });
+      expect(spans[0]).toMatchObject({ traceId: T, parentSpanId: P });
+    }
+  });
+
+  it('a predicate receives headers, method and path', () => {
+    const seen: unknown[] = [];
+    const s = startServerSpan(req(headers, {
+      trustIncomingTraceContext: (r: { method: string; path: string; header(n: string): string | undefined }) => {
+        seen.push([r.method, r.path, r.header('traceparent')]);
+        return r.path.startsWith('/internal');
+      },
+    }))!;
+    s.finish({ status: 200 });
+    expect(seen).toEqual([['GET', '/users/42', headers.traceparent]]);
+    expect(spans[0].traceId).not.toBe(T);
+
+    spans.length = 0;
+    startServerSpan(req(headers, { path: '/internal/x', trustIncomingTraceContext: (r: { path: string }) => r.path.startsWith('/internal') }))!.finish({ status: 200 });
+    expect(spans[0].traceId).toBe(T);
+  });
+
+  it('a throwing predicate falls back to trusting', () => {
+    startServerSpan(req(headers, { trustIncomingTraceContext: () => { throw new Error('x'); } }))!.finish({ status: 200 });
+    expect(spans[0].traceId).toBe(T);
+  });
+});
+
+describe('scope user and tags on the server span', () => {
+  it('copies enduser.id, user.email and user.name when the span finishes', () => {
+    const s = startServerSpan(req())!;
+    s.scope.setUser({ id: 42, email: 'a@b.c', username: 'alice' });
+    s.finish({ status: 200 });
+    expect(spans[0].attributes).toMatchObject({ 'enduser.id': '42', 'user.email': 'a@b.c', 'user.name': 'alice' });
+  });
+
+  it('writes only what is set', () => {
+    const s = startServerSpan(req())!;
+    s.scope.setUser({ id: 'u1' });
+    s.finish({ status: 200 });
+    expect(spans[0].attributes['enduser.id']).toBe('u1');
+    expect(spans[0].attributes).not.toHaveProperty('user.email');
+    expect(spans[0].attributes).not.toHaveProperty('user.name');
+  });
+
+  it('adds nothing without a user', () => {
+    const s = startServerSpan(req())!;
+    s.finish({ status: 200 });
+    expect(Object.keys(spans[0].attributes).some((k) => k.startsWith('enduser') || k.startsWith('user.'))).toBe(false);
+  });
+
+  it('copies scope tags without overriding explicit attributes', () => {
+    const s = startServerSpan(req({}, { attributes: { tenant: 'start' } }))!;
+    s.scope.setTag('tenant', 'tag').setTag('plan', 'pro').setTag('http.route', 'x');
+    s.scope.setUser({ id: 'u' });
+    hub.getClient()!.setSpanAttribute(s.spanId, 'enduser.id', 'manual');
+    s.finish({ status: 200, route: '/users/:id', attributes: { plan: 'explicit' } });
+    expect(spans[0].attributes).toMatchObject({
+      tenant: 'start',
+      plan: 'explicit',
+      'enduser.id': 'manual',
+      'http.route': '/users/:id',
+    });
+  });
+
+  it('puts the user in log metadata under `user`', () => {
+    const s = startServerSpan(req())!;
+    s.scope.setUser({ id: 'u1', email: 'a@b.c', plan: 'pro' });
+    hub.getClient()!.captureLog('info', 'hi', undefined, s.scope);
+    expect(logs[0].metadata?.user).toEqual({ id: 'u1', email: 'a@b.c', plan: 'pro' });
   });
 });

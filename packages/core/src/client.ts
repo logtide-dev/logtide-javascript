@@ -22,6 +22,7 @@ import { rateTraceState, shouldSampleTrace } from './utils/sampling';
 import { BreadcrumbBuffer } from './breadcrumb-buffer';
 import { serializeError } from './utils/error-serializer';
 import { generateTraceId } from './utils/trace-id';
+import { detectHostname } from './utils/hostname';
 import { LogtideHttpTransport } from './transport/logtide-http';
 import { OtlpHttpTransport } from './transport/otlp-http';
 import { BatchTransport } from './transport/batch';
@@ -52,6 +53,7 @@ class DefaultTransport implements Transport {
       inner: new OtlpHttpTransport(dsn, options.service || 'unknown', {
         environment: options.environment,
         release: options.release,
+        hostname: options.hostname ?? detectHostname(),
       }),
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
@@ -93,9 +95,11 @@ export class LogtideClient implements IClient {
   private globalBreadcrumbs: BreadcrumbBuffer;
   private integrations: Integration[] = [];
   private _isInitialized = false;
+  private readonly _hostname: string | undefined;
 
   constructor(options: ClientOptions) {
     this.options = options;
+    this._hostname = options.hostname ?? detectHostname();
     this.globalBreadcrumbs = new BreadcrumbBuffer(options.maxBreadcrumbs ?? 100);
 
     let transport: Transport & { destroy?: () => void };
@@ -135,6 +139,10 @@ export class LogtideClient implements IClient {
     return this.options.release;
   }
 
+  get hostname(): string | undefined {
+    return this._hostname || undefined;
+  }
+
   private resolveService(scope?: Scope): string {
     return scope?.service || this.options.service || 'unknown';
   }
@@ -166,9 +174,12 @@ export class LogtideClient implements IClient {
       level: level as LogLevel,
       message,
       time: new Date().toISOString(),
+      ...(this._hostname ? { hostname: this._hostname } : {}),
       metadata: {
         // SDK identity stamp (spec 003 §3); caller-provided `sdk` wins
         sdk: { name: SDK_NAME, version: SDK_VERSION },
+        // End user of the scope (spec 003 §6); a `user` the caller passes wins
+        ...(scope?.user ? { user: scope.user } : {}),
         ...metadata,
         ...(this.options.environment ? { environment: this.options.environment } : {}),
         ...(this.options.release ? { release: this.options.release } : {}),
@@ -255,6 +266,11 @@ export class LogtideClient implements IClient {
     } catch {
       // telemetry must never break the host application
     }
+  }
+
+  /** A span that has been started and not finished yet. */
+  getSpan(spanId: string): Span | undefined {
+    return this.spanManager.getSpan(spanId);
   }
 
   /** Set attributes on a span that has not finished yet. */

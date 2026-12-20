@@ -8,6 +8,7 @@ import {
   HttpResponse,
 } from '@angular/common/http';
 import { Observable, tap, finalize } from 'rxjs';
+import { isBotTracingSuppressed } from '@logtide/browser';
 import { hub, generateTraceId, traceHeadersFor, httpClientSpanName } from '@logtide/core';
 
 /**
@@ -31,34 +32,39 @@ export class LogtideHttpInterceptor implements HttpInterceptor {
     let finished = false;
     const startTime = Date.now();
 
+    // Crawlers get no spans and no traceparent (browser.ignoreBots)
+    const traced = !isBotTracingSuppressed();
+
     if (client) {
-      const span = client.startSpan({
-        name: httpClientSpanName(
-          req.method,
-          req.urlWithParams,
-          typeof location !== 'undefined' ? location.host : undefined,
-        ),
-        // A long-lived page as one trace would collapse hours of requests into one tree
-        traceId: generateTraceId(),
-        kind: 'client',
-        attributes: {
-          'http.method': req.method,
-          'http.url': req.urlWithParams,
-          'http.target': req.url,
-        },
-      });
+      if (traced) {
+        const span = client.startSpan({
+          name: httpClientSpanName(
+            req.method,
+            req.urlWithParams,
+            typeof location !== 'undefined' ? location.host : undefined,
+          ),
+          // A long-lived page as one trace would collapse hours of requests into one tree
+          traceId: generateTraceId(),
+          kind: 'client',
+          attributes: {
+            'http.method': req.method,
+            'http.url': req.urlWithParams,
+            'http.target': req.url,
+          },
+        });
 
-      spanId = span.spanId;
+        spanId = span.spanId;
 
-      // Inject traceparent (and tracestate) for this span, with its true sampled flag
-      clonedReq = req.clone({
-        setHeaders: traceHeadersFor({
-          traceId: span.traceId,
-          spanId: span.spanId,
-          sampled: span.sampled !== false,
-          traceState: span.traceState,
-        }),
-      });
+        // Inject traceparent (and tracestate) for this span, with its true sampled flag
+        clonedReq = req.clone({
+          setHeaders: traceHeadersFor({
+            traceId: span.traceId,
+            spanId: span.spanId,
+            sampled: span.sampled !== false,
+            traceState: span.traceState,
+          }),
+        });
+      }
 
       // Add breadcrumb for the outgoing request
       hub.addBreadcrumb({

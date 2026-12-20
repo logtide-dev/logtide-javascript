@@ -1,5 +1,5 @@
 import '@angular/compiler';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { HttpRequest, HttpResponse, HttpErrorResponse, type HttpEvent, type HttpHandler } from '@angular/common/http';
 import { Subject, type Observable } from 'rxjs';
 import type { InternalLogEntry, Span } from '@logtide/types';
@@ -96,5 +96,33 @@ describe('LogtideHttpInterceptor tracing contract', () => {
     expect(transport.spans).toHaveLength(1);
     expect(transport.spans[0].attributes['http.request.cancelled']).toBe(true);
     expect(transport.spans[0].status).toBe('unset');
+  });
+});
+
+describe('LogtideHttpInterceptor and crawlers', () => {
+  let hub: typeof import('@logtide/core').hub;
+
+  afterEach(async () => { await hub?.close(); });
+
+  it('sends no traceparent and starts no span once initLogtide found a bot', async () => {
+    hub = (await import('@logtide/core')).hub;
+    await hub.close();
+    const transport = createMockTransport();
+    const { initLogtide } = await import('@logtide/browser');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' });
+    try {
+      initLogtide({ dsn: 'https://lp_key@api.logtide.dev/proj', service: 'ng', transport, browser: { offlineResilience: false } });
+
+      let sent: HttpRequest<unknown> | undefined;
+      const upstream = new Subject<HttpEvent<unknown>>();
+      const handler: HttpHandler = { handle: (r) => { sent = r; return upstream as Observable<HttpEvent<unknown>>; } };
+      new LogtideHttpInterceptor().intercept(new HttpRequest('GET', '/api/x'), handler).subscribe({ error: () => {} });
+      upstream.next(new HttpResponse({ status: 200 }));
+
+      expect(sent!.headers.has('traceparent')).toBe(false);
+      expect(transport.spans).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

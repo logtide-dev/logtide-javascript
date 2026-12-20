@@ -57,7 +57,7 @@ function serializeAttrs(attrs: SpanAttributes | undefined): OtlpKeyValue[] {
 export function toOtlpTracePayload(
   spans: Span[],
   serviceName: string,
-  options?: { environment?: string; release?: string },
+  options?: { environment?: string; release?: string; hostname?: string },
 ) {
   const resourceAttributes: OtlpKeyValue[] = [
     { key: 'service.name', value: { stringValue: serviceName } },
@@ -75,6 +75,10 @@ export function toOtlpTracePayload(
       key: 'service.version',
       value: { stringValue: options.release },
     });
+  }
+
+  if (options?.hostname) {
+    resourceAttributes.push({ key: 'host.name', value: { stringValue: options.hostname } });
   }
 
   return {
@@ -132,12 +136,18 @@ export class OtlpHttpTransport implements Transport {
   private serviceName: string;
   private environment?: string;
   private release?: string;
+  private hostname?: string;
 
-  constructor(dsn: DSN, serviceName: string, options?: { environment?: string; release?: string }) {
+  constructor(
+    dsn: DSN,
+    serviceName: string,
+    options?: { environment?: string; release?: string; hostname?: string },
+  ) {
     this.dsn = dsn;
     this.serviceName = serviceName;
     this.environment = options?.environment;
     this.release = options?.release;
+    this.hostname = options?.hostname;
   }
 
   async sendLogs(_logs: InternalLogEntry[]): Promise<void> {
@@ -152,6 +162,7 @@ export class OtlpHttpTransport implements Transport {
     const payload = toOtlpTracePayload(exportable, this.serviceName, {
       environment: this.environment,
       release: this.release,
+      hostname: this.hostname,
     });
 
     const response = await withoutTracing(() =>

@@ -1,4 +1,5 @@
 import type { ClientOptions } from '@logtide/types';
+import type { ServerSpanOptions } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
@@ -7,7 +8,7 @@ import {
 } from '@logtide/core';
 import { createMiddleware } from 'hono/factory';
 
-export interface LogtideHonoOptions extends ClientOptions {}
+export interface LogtideHonoOptions extends ClientOptions, ServerSpanOptions {}
 
 /** Route template matched by Hono, or undefined when only catch-all middleware matched. */
 function routeTemplate(c: { req: { routePath?: unknown } }): string | undefined {
@@ -56,6 +57,8 @@ export function logtide(options: LogtideHonoOptions) {
       query: url.search || undefined,
       headers: c.req.raw.headers,
       clientIp: c.req.header('x-forwarded-for'),
+      ignorePaths: options.ignorePaths,
+      trustIncomingTraceContext: options.trustIncomingTraceContext,
     });
     if (!handle) {
       await next();

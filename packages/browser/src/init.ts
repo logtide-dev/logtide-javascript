@@ -7,6 +7,7 @@ import { NetworkBreadcrumbIntegration } from './integrations/network-breadcrumbs
 import { FetchTracingIntegration } from './integrations/fetch-tracing';
 import { OfflineTransport } from './transport/offline-transport';
 import type { BrowserClientOptions } from './types';
+import { isBotEnvironment, setBotTracingSuppressed } from './bots';
 
 /**
  * Build the default browser integrations from the given options.
@@ -38,7 +39,11 @@ export function buildBrowserIntegrations(options: BrowserClientOptions): Integra
     const traceOpts = typeof browserOpts.fetchTracing === 'object'
       ? browserOpts.fetchTracing
       : {};
-    integrations.push(new FetchTracingIntegration({ ...traceOpts, apiUrl }));
+    integrations.push(new FetchTracingIntegration({
+      ignoreBots: browserOpts.ignoreBots,
+      ...traceOpts,
+      apiUrl,
+    }));
   }
 
   if (browserOpts.networkBreadcrumbs !== false) {
@@ -107,6 +112,8 @@ export function initLogtide(
   options: BrowserClientOptions,
   extra: InitLogtideExtraOptions = {},
 ): void {
+  setBotTracingSuppressed(options.browser?.ignoreBots !== false && isBotEnvironment());
+
   hub.init({
     ...(extra.defaultService ? { service: extra.defaultService } : {}),
     ...options,
