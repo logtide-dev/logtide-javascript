@@ -69,6 +69,12 @@ export { serializeError, type StructuredException, type StructuredStackFrame } f
 export { generateTraceId, generateSpanId } from './utils/trace-id';
 export { nowMs } from './utils/clock';
 export { detectHostname } from './utils/hostname';
+export {
+  captureBody,
+  DEFAULT_MAX_BODY_LENGTH,
+  DEFAULT_BODY_PREVIEW_LENGTH,
+  type BodyCaptureOptions,
+} from './utils/body';
 export { shouldSampleTrace, samplingThreshold, rateTraceState } from './utils/sampling';
 export { exceptionAttributes, exceptionMessage } from './utils/exception';
 export { CircuitBreaker } from './utils/circuit-breaker';
