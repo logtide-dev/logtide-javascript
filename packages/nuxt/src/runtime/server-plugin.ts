@@ -36,7 +36,7 @@ function cleanConfig<T extends Record<string, unknown>>(config: T): T {
     if (key in out && typeof out[key] !== 'number') delete out[key];
   }
   if ('debug' in out && typeof out.debug !== 'boolean') delete out.debug;
-  if ('trustIncomingTraceContext' in out && typeof out.trustIncomingTraceContext !== 'boolean') {
+  if ('trustIncomingTraceContext' in out && typeof out.trustIncomingTraceContext !== 'boolean' && out.trustIncomingTraceContext !== 'ignore-bots') {
     delete out.trustIncomingTraceContext;
   }
   if ('ignorePaths' in out) {
@@ -64,7 +64,7 @@ export default defineNitroPlugin((nitroApp) => {
     flushInterval?: number;
     hostname?: string;
     ignorePaths?: string[];
-    trustIncomingTraceContext?: boolean;
+    trustIncomingTraceContext?: boolean | 'ignore-bots';
   };
 
   if (!config?.dsn && !config?.apiUrl) return;

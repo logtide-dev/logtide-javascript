@@ -11,10 +11,11 @@ export interface ModuleOptions extends Omit<ClientOptions, 'integrations' | 'tra
   ignorePaths?: string[];
   /**
    * Join an incoming `traceparent` to this request's trace (default: true).
-   * `false` always starts a new trace. A predicate cannot travel through the
-   * serialized runtime config.
+   * `false` always starts a new trace; `'ignore-bots'` trusts it unless the user
+   * agent is a known bot. A predicate cannot travel through the serialized runtime
+   * config.
    */
-  trustIncomingTraceContext?: boolean;
+  trustIncomingTraceContext?: boolean | 'ignore-bots';
 }
 
 export default defineNuxtModule<ModuleOptions>({
