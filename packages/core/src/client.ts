@@ -180,6 +180,9 @@ export class LogtideClient implements IClient {
         sdk: { name: SDK_NAME, version: SDK_VERSION },
         // End user of the scope (spec 003 §6); a `user` the caller passes wins
         ...(scope?.user ? { user: scope.user } : {}),
+        // Servers up to 1.9.1 strip the top-level `hostname` from the ingest body and
+        // only keep `metadata.hostname`; a `hostname` the caller passes wins
+        ...(this._hostname ? { hostname: this._hostname } : {}),
         ...metadata,
         ...(this.options.environment ? { environment: this.options.environment } : {}),
         ...(this.options.release ? { release: this.options.release } : {}),

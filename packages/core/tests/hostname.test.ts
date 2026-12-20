@@ -40,12 +40,12 @@ describe('detectHostname', () => {
 });
 
 describe('hostname on log entries', () => {
-  it('is sent top-level, from os.hostname() by default', async () => {
+  it('is sent top-level and in metadata, from os.hostname() by default', async () => {
     const { t, logs } = transport();
     const client = new LogtideClient({ dsn: 'https://lp_k@api.logtide.dev', service: 's', transport: t });
     client.captureLog('info', 'x');
     expect(logs[0].hostname).toBe(os.hostname());
-    expect(logs[0].metadata).not.toHaveProperty('hostname');
+    expect(logs[0].metadata.hostname).toBe(os.hostname());
     await client.close();
   });
 
@@ -54,6 +54,16 @@ describe('hostname on log entries', () => {
     const client = new LogtideClient({ dsn: 'https://lp_k@api.logtide.dev', service: 's', transport: t, hostname: 'custom' });
     client.captureLog('info', 'x');
     expect(logs[0].hostname).toBe('custom');
+    expect(logs[0].metadata.hostname).toBe('custom');
+    await client.close();
+  });
+
+  it('does not override a hostname the caller put in the metadata', async () => {
+    const { t, logs } = transport();
+    const client = new LogtideClient({ dsn: 'https://lp_k@api.logtide.dev', service: 's', transport: t, hostname: 'custom' });
+    client.captureLog('info', 'x', { hostname: 'caller' });
+    expect(logs[0].hostname).toBe('custom');
+    expect(logs[0].metadata.hostname).toBe('caller');
     await client.close();
   });
 
@@ -62,6 +72,7 @@ describe('hostname on log entries', () => {
     const client = new LogtideClient({ dsn: 'https://lp_k@api.logtide.dev', service: 's', transport: t, hostname: '' });
     client.captureLog('info', 'x');
     expect(logs[0]).not.toHaveProperty('hostname');
+    expect(logs[0].metadata).not.toHaveProperty('hostname');
     await client.close();
   });
 
@@ -71,6 +82,7 @@ describe('hostname on log entries', () => {
     const client = new LogtideClient({ dsn: 'https://lp_k@api.logtide.dev', service: 's', transport: t });
     client.captureLog('info', 'x');
     expect(logs[0]).not.toHaveProperty('hostname');
+    expect(logs[0].metadata).not.toHaveProperty('hostname');
     vi.unstubAllGlobals();
     await client.close();
   });
