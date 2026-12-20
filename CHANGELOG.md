@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-20
+
 ### Added
 
 - **`trustIncomingTraceContext: 'ignore-bots'`** on the server integrations (`express`, `fastify`, `hono`, `elysia`, `sveltekit`, `nuxt`, `nextjs`): trust an incoming `traceparent` unless the `User-Agent` is a known crawler or headless browser. Implemented once in `startServerSpan` of `@logtide/core`. The default stays `true`.
