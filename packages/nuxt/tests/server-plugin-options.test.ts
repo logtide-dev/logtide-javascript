@@ -85,6 +85,19 @@ describe('@logtide/nuxt server plugin options', () => {
     expect(spans[0].traceId).toBe(T);
   });
 
+  it("trustIncomingTraceContext 'ignore-bots' survives the runtime config", async () => {
+    await load({ trustIncomingTraceContext: 'ignore-bots' });
+    const bot = event('/a', { traceparent: `00-${T}-${P}-01`, 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)' });
+    hooks.request(bot);
+    hooks.afterResponse(bot);
+    expect(spans[0].traceId).not.toBe(T);
+
+    const human = event('/a', { traceparent: `00-${T}-${P}-01`, 'user-agent': 'Mozilla/5.0 Firefox/121.0' });
+    hooks.request(human);
+    hooks.afterResponse(human);
+    expect(spans[1].traceId).toBe(T);
+  });
+
   it('hostname from the runtime config is sent with logs', async () => {
     await load({ hostname: 'nuxt-host' });
     hub.getClient()!.captureLog('info', 'x');

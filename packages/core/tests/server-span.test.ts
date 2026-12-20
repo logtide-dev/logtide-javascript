@@ -361,6 +361,35 @@ describe('trustIncomingTraceContext', () => {
     expect(spans[0].traceId).toBe(T);
   });
 
+  describe("'ignore-bots'", () => {
+    const googlebot = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+    const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+    it('starts a new trace for a bot user agent', () => {
+      startServerSpan(req({ ...headers, 'user-agent': googlebot }, { trustIncomingTraceContext: 'ignore-bots' }))!.finish({ status: 200 });
+      expect(spans[0].traceId).not.toBe(T);
+      expect(spans[0].parentSpanId).toBeUndefined();
+    });
+
+    it('trusts the incoming trace for a regular browser or no user agent', () => {
+      for (const extra of [{ 'user-agent': chrome }, {}]) {
+        spans.length = 0;
+        startServerSpan(req({ ...headers, ...extra }, { trustIncomingTraceContext: 'ignore-bots' }))!.finish({ status: 200 });
+        expect(spans[0]).toMatchObject({ traceId: T, parentSpanId: P });
+      }
+    });
+
+    it('prefers the userAgent the integration passes over the header', () => {
+      startServerSpan(req(headers, { userAgent: googlebot, trustIncomingTraceContext: 'ignore-bots' }))!.finish({ status: 200 });
+      expect(spans[0].traceId).not.toBe(T);
+    });
+
+    it('also applies to an ignored path', () => {
+      const s = startServerSpan(req({ ...headers, 'user-agent': googlebot }, { ignorePaths: ['/users/42'], trustIncomingTraceContext: 'ignore-bots' }))!;
+      expect(s.traceId).not.toBe(T);
+    });
+  });
+
   it('a throwing predicate falls back to trusting', () => {
     startServerSpan(req(headers, { trustIncomingTraceContext: () => { throw new Error('x'); } }))!.finish({ status: 200 });
     expect(spans[0].traceId).toBe(T);

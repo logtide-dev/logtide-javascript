@@ -14,6 +14,7 @@ import { parseTraceparent, createTraceparent } from './utils/w3c-trace-context';
 import { generateTraceId, generateSpanId } from './utils/trace-id';
 import { nowMs } from './utils/clock';
 import { exceptionMessage } from './utils/exception';
+import { isBotUserAgent } from './utils/bots';
 
 /** Anything headers can be read from: a `Headers` object, a plain object, or a getter. */
 export type HeaderSource =
@@ -142,9 +143,10 @@ export interface ServerSpanOptions {
   /**
    * Whether an incoming `traceparent` / `tracestate` joins this request to the
    * caller's trace. `false` always starts a new trace; a function decides per
-   * request. Default: `true`.
+   * request. `'ignore-bots'` trusts it unless the `User-Agent` is a known crawler
+   * or headless browser (see `isBotUserAgent`). Default: `true`.
    */
-  trustIncomingTraceContext?: boolean | ((request: IncomingRequestInfo) => boolean);
+  trustIncomingTraceContext?: boolean | 'ignore-bots' | ((request: IncomingRequestInfo) => boolean);
 }
 
 /** True when `path` matches one of the `ignorePaths` patterns. */
@@ -166,6 +168,8 @@ function trustsIncoming(init: ServerSpanInit): boolean {
   const trust = init.trustIncomingTraceContext;
   if (trust === undefined || trust === true) return true;
   if (trust === false) return false;
+  if (trust === 'ignore-bots') return !isBotUserAgent(init.userAgent ?? readHeader(init.headers, 'user-agent'));
+  if (typeof trust !== 'function') return true;
   try {
     return (
       trust({

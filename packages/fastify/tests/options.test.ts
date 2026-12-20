@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
 import { logtide } from '../src/middleware';
@@ -107,15 +108,52 @@ describe('@logtide/fastify options', () => {
   });
 
   describe('body capture', () => {
-    it('stores a valid JSON marker for an oversized request body', async () => {
+    it('stores a marker from content-length for an oversized JSON request body', async () => {
       const app = await build({ includeRequestBody: true });
       app.post('/b', async () => 'ok');
       const payload = { blob: 'x'.repeat(10_000) };
       await app.inject({ method: 'POST', url: '/b', payload });
       const parsed = JSON.parse(transport.spans[0].attributes['http.request_body'] as string);
-      expect(parsed._truncated).toBe(true);
-      expect(parsed._size).toBe(JSON.stringify(payload).length);
-      expect(parsed._preview).toBe(JSON.stringify(payload).slice(0, 512));
+      expect(parsed).toEqual({ _truncated: true, _size: Buffer.byteLength(JSON.stringify(payload)) });
+    });
+
+    it('keeps a preview for an oversized text request body', async () => {
+      const app = await build({ includeRequestBody: true });
+      app.post('/t', async () => 'ok');
+      await app.inject({ method: 'POST', url: '/t', headers: { 'content-type': 'text/plain' }, payload: 'z'.repeat(10_000) });
+      const parsed = JSON.parse(transport.spans[0].attributes['http.request_body'] as string);
+      expect(parsed).toEqual({ _truncated: true, _size: 10_000, _preview: 'z'.repeat(512) });
+    });
+
+    it('does not capture a Buffer or form request body', async () => {
+      const app = await build({ includeRequestBody: true });
+      app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+      app.post('/raw', async () => 'ok');
+      app.post('/f', async () => 'ok');
+      await app.inject({ method: 'POST', url: '/raw', headers: { 'content-type': 'application/octet-stream' }, payload: Buffer.from('hello') });
+      await app.inject({ method: 'POST', url: '/f', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'a=1' }).catch(() => undefined);
+      for (const span of transport.spans) expect(span.attributes['http.request_body']).toBeUndefined();
+    });
+
+    it('decodes a Buffer request body with a text content type', async () => {
+      const app = await build({ includeRequestBody: true });
+      app.addContentTypeParser('text/plain', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+      app.post('/t', async () => 'ok');
+      await app.inject({ method: 'POST', url: '/t', headers: { 'content-type': 'text/plain' }, payload: 'hello' });
+      expect(transport.spans[0].attributes['http.request_body']).toBe('hello');
+    });
+
+    it('captures JSON and text responses but not Buffers of other types, streams or event streams', async () => {
+      const app = await build({ includeResponseBody: true });
+      app.get('/json', async () => ({ a: 1 }));
+      app.get('/text', async (_req, reply) => reply.type('text/plain').send('plain'));
+      app.get('/pdf', async (_req, reply) => reply.type('application/pdf').send(Buffer.from('%PDF-1.4')));
+      app.get('/vnd', async (_req, reply) => reply.type('application/vnd.api+json').send(Buffer.from('{"b":2}')));
+      app.get('/sse', async (_req, reply) => reply.type('text/event-stream').send('data: x\n\n'));
+      app.get('/stream', async (_req, reply) => reply.type('application/json').send(Readable.from(['{"c":3}'])));
+      for (const url of ['/json', '/text', '/pdf', '/vnd', '/sse', '/stream']) await app.inject({ url });
+      const bodies = transport.spans.map((s) => s.attributes['http.response_body']);
+      expect(bodies).toEqual(['{"a":1}', 'plain', undefined, '{"b":2}', undefined, undefined]);
     });
 
     it('stores a valid JSON marker for an oversized response body', async () => {

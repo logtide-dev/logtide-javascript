@@ -211,4 +211,71 @@ describe('OfflineTransport', () => {
     expect(payload.logs).toHaveLength(1);
     expect(payload.logs[0].message).toBe('still-batched');
   });
+
+  describe('spans on page teardown', () => {
+    const withSpanFlush = () => ({ ...inner, flushSpansOnUnload: vi.fn() });
+    const setVisibility = (state: 'hidden' | 'visible') =>
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+    afterEach(() => setVisibility('visible'));
+
+    it('flushes pending spans on pagehide', () => {
+      const withFlush = withSpanFlush();
+      transport = new OfflineTransport({ inner: withFlush });
+      globalThis.dispatchEvent(new Event('pagehide'));
+      expect(withFlush.flushSpansOnUnload).toHaveBeenCalledTimes(1);
+    });
+
+    it('flushes pending spans when the page becomes hidden, not when it becomes visible', () => {
+      const withFlush = withSpanFlush();
+      transport = new OfflineTransport({ inner: withFlush });
+      setVisibility('visible');
+      globalThis.dispatchEvent(new Event('visibilitychange'));
+      expect(withFlush.flushSpansOnUnload).not.toHaveBeenCalled();
+      setVisibility('hidden');
+      globalThis.dispatchEvent(new Event('visibilitychange'));
+      expect(withFlush.flushSpansOnUnload).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not throw when the inner transport cannot flush spans or throws', () => {
+      transport = new OfflineTransport({ inner });
+      expect(() => globalThis.dispatchEvent(new Event('pagehide'))).not.toThrow();
+      transport.destroy();
+      const throwing = { ...inner, flushSpansOnUnload: () => { throw new Error('boom'); } };
+      transport = new OfflineTransport({ inner: throwing });
+      expect(() => globalThis.dispatchEvent(new Event('pagehide'))).not.toThrow();
+    });
+
+    it('removes its listeners on destroy, so a re-init does not flush twice', () => {
+      const first = withSpanFlush();
+      const a = new OfflineTransport({ inner: first });
+      a.destroy();
+      const second = withSpanFlush();
+      transport = new OfflineTransport({ inner: second });
+      setVisibility('hidden');
+      globalThis.dispatchEvent(new Event('visibilitychange'));
+      globalThis.dispatchEvent(new Event('pagehide'));
+      expect(first.flushSpansOnUnload).not.toHaveBeenCalled();
+      expect(second.flushSpansOnUnload).toHaveBeenCalledTimes(2); // one per event, each once
+    });
+
+    it('registers one listener per event per instance', () => {
+      const spy = vi.spyOn(globalThis, 'addEventListener');
+      transport = new OfflineTransport({ inner });
+      const names = spy.mock.calls.map((c) => c[0]);
+      expect(names.filter((n) => n === 'pagehide')).toHaveLength(1);
+      expect(names.filter((n) => n === 'visibilitychange')).toHaveLength(1);
+      spy.mockRestore();
+    });
+  });
+
+  it('does not throw without window or document', () => {
+    const addEventListener = globalThis.addEventListener;
+    // @ts-expect-error simulate an environment without event targets
+    globalThis.addEventListener = undefined;
+    try {
+      expect(() => { transport = new OfflineTransport({ inner }); transport.destroy(); }).not.toThrow();
+    } finally {
+      globalThis.addEventListener = addEventListener;
+    }
+  });
 });

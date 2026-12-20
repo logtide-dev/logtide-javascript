@@ -20,7 +20,9 @@ export interface OfflineTransportOptions {
  * - Listens to `navigator.onLine` and `online`/`offline` events
  * - When offline: buffers items in memory (bounded)
  * - When back online: flushes buffered items to inner transport
- * - On `pagehide`/`visibilitychange`: uses `sendBeacon` for a final flush
+ * - On `pagehide` and when the page becomes hidden: `sendBeacon` for the logs,
+ *   and the spans still buffered go out with `fetch(..., { keepalive: true })`
+ *   (when the inner transport supports it). Spans still in flight are left alone.
  */
 export class OfflineTransport implements Transport {
   private inner: Transport;
@@ -34,6 +36,7 @@ export class OfflineTransport implements Transport {
   private boundOnline: () => void;
   private boundOffline: () => void;
   private boundPageHide: () => void;
+  private boundVisibilityChange: () => void;
 
   constructor(options: OfflineTransportOptions) {
     this.inner = options.inner;
@@ -46,17 +49,18 @@ export class OfflineTransport implements Transport {
     this.boundOnline = this.handleOnline.bind(this);
     this.boundOffline = this.handleOffline.bind(this);
     this.boundPageHide = this.handlePageHide.bind(this);
+    this.boundVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.handlePageHide();
+      }
+    };
 
     if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function') {
       globalThis.addEventListener('online', this.boundOnline);
       globalThis.addEventListener('offline', this.boundOffline);
       // pagehide is more reliable than beforeunload for mobile browsers
       globalThis.addEventListener('pagehide', this.boundPageHide);
-      globalThis.addEventListener('visibilitychange', () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          this.handlePageHide();
-        }
-      });
+      globalThis.addEventListener('visibilitychange', this.boundVisibilityChange);
     }
   }
 
@@ -113,6 +117,7 @@ export class OfflineTransport implements Transport {
       globalThis.removeEventListener('online', this.boundOnline);
       globalThis.removeEventListener('offline', this.boundOffline);
       globalThis.removeEventListener('pagehide', this.boundPageHide);
+      globalThis.removeEventListener('visibilitychange', this.boundVisibilityChange);
     }
     if ('destroy' in this.inner && typeof (this.inner as any).destroy === 'function') {
       (this.inner as any).destroy();
@@ -146,6 +151,13 @@ export class OfflineTransport implements Transport {
     // Use sendBeacon for reliable delivery on page unload
     if (this.beaconUrl && this.logBuffer.length > 0) {
       this.sendViaBeacon(this.logBuffer.splice(0));
+    }
+    // Spans batched in the inner transport: export them now, with keepalive so
+    // the request outlives the page
+    try {
+      this.inner.flushSpansOnUnload?.();
+    } catch {
+      // never throw from a page lifecycle handler
     }
     // Also flush any buffered data through inner transport
     // (sendBeacon is fire-and-forget, but try the regular path too)

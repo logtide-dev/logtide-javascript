@@ -79,3 +79,94 @@ export function captureBody(
     ...(previewLength > 0 ? { _preview: safeSlice(preview, previewLength) } : {}),
   });
 }
+
+/**
+ * True for the content types whose body is worth capturing: JSON
+ * (`application/json`, any `…+json`) and text (`text/*`, except the
+ * `text/event-stream` stream). Parameters such as `; charset=utf-8` are ignored.
+ */
+export function isCapturableContentType(contentType: unknown): boolean {
+  const value = Array.isArray(contentType) ? contentType[0] : contentType;
+  if (typeof value !== 'string') return false;
+  const type = value.split(';', 1)[0].trim().toLowerCase();
+  if (type === 'application/json' || /^[a-z0-9.!#$&^_-]+\/[a-z0-9.!#$&^_+-]*\+json$/.test(type)) return true;
+  return type.startsWith('text/') && type !== 'text/event-stream';
+}
+
+/**
+ * The marker for a body that was never serialized or decoded because its size
+ * is already known to be over the limit: `{"_truncated":true,"_size":<size>}`,
+ * without a preview.
+ */
+export function captureBodySize(size: number): string {
+  return JSON.stringify({ _truncated: true, _size: size });
+}
+
+function isStreamLike(value: object): boolean {
+  const v = value as { pipe?: unknown; getReader?: unknown; [Symbol.asyncIterator]?: unknown };
+  return typeof v.pipe === 'function' || typeof v.getReader === 'function' || typeof v[Symbol.asyncIterator] === 'function';
+}
+
+function parseContentLength(value: unknown): number | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+export interface RequestBodyInput {
+  /** What the framework parsed: an object, a string, or a Buffer. */
+  body: unknown;
+  contentType?: unknown;
+  /** The `content-length` header, in bytes. */
+  contentLength?: unknown;
+}
+
+/**
+ * Capture the parsed body of a request, deciding as cheaply as possible:
+ * only JSON and text content types, never a stream, a declared length over the
+ * limit goes straight to the marker (no `JSON.stringify`), and a Buffer is
+ * decoded as text rather than serialized as `{"type":"Buffer",…}`.
+ */
+export function captureRequestBody(input: RequestBodyInput, options: BodyCaptureOptions = {}): string | undefined {
+  const { body } = input;
+  if (body === undefined || body === null) return undefined;
+  if (!isCapturableContentType(input.contentType)) return undefined;
+
+  if (typeof body === 'string' || body instanceof Uint8Array) return captureBody(body, options);
+  if (typeof body === 'object' && (isStreamLike(body) || ArrayBuffer.isView(body) || body instanceof ArrayBuffer)) {
+    return undefined;
+  }
+
+  const max = positiveInt(options.maxBodyLength, DEFAULT_MAX_BODY_LENGTH);
+  const declared = parseContentLength(input.contentLength);
+  if (declared !== undefined && declared > max) return captureBodySize(declared);
+
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(body);
+  } catch {
+    return undefined; // circular structure, BigInt…
+  }
+  if (!serialized || serialized === '{}' || serialized === 'null') return undefined;
+  return captureBody(serialized, options);
+}
+
+export interface ResponseBodyInput {
+  /** The payload handed to the response: only a string or Buffer is captured. */
+  body: unknown;
+  contentType?: unknown;
+  contentEncoding?: unknown;
+}
+
+/** Capture a response payload: JSON/text content types only, strings and Buffers only, never a stream. */
+export function captureResponseBody(input: ResponseBodyInput, options: BodyCaptureOptions = {}): string | undefined {
+  const { body } = input;
+  if (typeof body !== 'string' && !(body instanceof Uint8Array)) return undefined;
+  if (!isCapturableContentType(input.contentType)) return undefined;
+  if (typeof body !== 'string') {
+    // already compressed bytes are not text
+    const enc = Array.isArray(input.contentEncoding) ? input.contentEncoding[0] : input.contentEncoding;
+    if (typeof enc === 'string' && enc.trim() !== '' && enc.trim().toLowerCase() !== 'identity') return undefined;
+  }
+  return captureBody(body, options);
+}

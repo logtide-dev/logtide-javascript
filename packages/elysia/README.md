@@ -126,7 +126,7 @@ All `ClientOptions` from `@logtide/core` are supported:
 | `debug` | `boolean` | `false` | Enable debug logging |
 | `tracesSampleRate` | `number` | `1.0` | Sample rate for traces (0.0 to 1.0) |
 | `ignorePaths` | `(string \| RegExp)[]` | `[]` | Paths that get no span and no request log, such as health checks. A string matches the path exactly (query string excluded), a RegExp is tested against the path. The handler still gets its scope, on an unsampled trace |
-| `trustIncomingTraceContext` | `boolean \| (request) => boolean` | `true` | Join an incoming `traceparent` to this request's trace. `false` always starts a new trace; a function gets `{ method, path, headers, header(name) }` and decides per request |
+| `trustIncomingTraceContext` | `boolean \| 'ignore-bots' \| (request) => boolean` | `true` | Join an incoming `traceparent` to this request's trace. `false` always starts a new trace; `'ignore-bots'` trusts it unless the `User-Agent` is a known bot (`isBotUserAgent` from `@logtide/core`); a function gets `{ method, path, headers, header(name) }` and decides per request |
 | `hostname` | `string` | `os.hostname()` | Host name sent as `hostname` on every log and `host.name` on spans. `''` sends none |
 
 See [`@logtide/core` README](../core/README.md) for the full list of options.

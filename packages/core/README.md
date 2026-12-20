@@ -117,7 +117,7 @@ await client.close();
 | `service` | `string` | **required** | Service name for log attribution |
 | `environment` | `string` | — | Environment (e.g. `production`, `staging`) |
 | `release` | `string` | — | Release / version identifier |
-| `hostname` | `string` | `os.hostname()` on Node | Host name sent as the top-level `hostname` of every log and as `host.name` on exported spans. Browsers and edge runtimes send none unless you set it; `''` sends none anywhere |
+| `hostname` | `string` | `os.hostname()` on Node | Host name sent as the top-level `hostname` and as `metadata.hostname` of every log (a `hostname` you put in the log metadata wins there), and as `host.name` on exported spans. Browsers and edge runtimes send none unless you set it; `''` sends none anywhere |
 | `batchSize` | `number` | `100` | Logs to batch before sending |
 | `flushInterval` | `number` | `5000` | Auto-flush interval in ms |
 | `maxBufferSize` | `number` | `10000` | Max logs in buffer before dropping |
@@ -184,7 +184,7 @@ const rows = await withSpan('db.query', scope, async (span) => {
 
 ### Writing an HTTP server integration
 
-`startServerSpan()` is what the framework packages use: it reads `traceparent`/`tracestate`, starts the server span, and returns a handle with `traceparent` for the response, `setRoute()`, `recordException()` and `finish({ status, route, error, aborted })`. `finish` names the span `{METHOD} {route}`, marks 5xx and escaped errors as `error`, turns breadcrumbs into events, and is safe to call twice. `traceHeadersFor(scope)` returns the headers for an outgoing request, and `httpClientSpanName(method, url)` names client spans (`GET api.example.com`).
+`startServerSpan()` is what the framework packages use (`trustIncomingTraceContext` accepts `true`, `false`, `'ignore-bots'` or a predicate): it reads `traceparent`/`tracestate`, starts the server span, and returns a handle with `traceparent` for the response, `setRoute()`, `recordException()` and `finish({ status, route, error, aborted })`. `finish` names the span `{METHOD} {route}`, marks 5xx and escaped errors as `error`, turns breadcrumbs into events, and is safe to call twice. `traceHeadersFor(scope)` returns the headers for an outgoing request, and `httpClientSpanName(method, url)` names client spans (`GET api.example.com`).
 
 ### OpenTelemetry
 
@@ -241,6 +241,8 @@ export { LogtideHttpTransport, OtlpHttpTransport, BatchTransport } from '@logtid
 
 // Utils
 export { serializeError, generateTraceId, generateSpanId, CircuitBreaker } from '@logtide/core';
+export { isBotUserAgent } from '@logtide/core'; // crawler and headless-browser user agents
+export { captureBody, captureRequestBody, captureResponseBody, isCapturableContentType } from '@logtide/core';
 export { parseTraceparent, createTraceparent } from '@logtide/core';
 
 // Integrations

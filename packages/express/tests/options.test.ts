@@ -112,14 +112,37 @@ describe('@logtide/express options', () => {
       expect(transport.spans[0].attributes['http.request_body']).toBe('{"a":1}');
     });
 
-    it('stores a valid JSON marker for an oversized request body', async () => {
+    it('stores a marker from content-length for an oversized JSON request body, without serializing it', async () => {
       const call = await start({ includeRequestBody: true }, (app) => { app.post('/b', (_req, res) => { res.send('ok'); }); });
       const payload = { blob: 'x'.repeat(10_000) };
       await post(call, '/b', payload);
       const parsed = JSON.parse(transport.spans[0].attributes['http.request_body'] as string);
-      expect(parsed._truncated).toBe(true);
-      expect(parsed._size).toBe(JSON.stringify(payload).length);
-      expect(parsed._preview).toBe(JSON.stringify(payload).slice(0, 512));
+      expect(parsed).toEqual({ _truncated: true, _size: Buffer.byteLength(JSON.stringify(payload)) });
+    });
+
+    it('keeps a preview for an oversized text request body', async () => {
+      const call = await start({ includeRequestBody: true }, (app) => { app.post('/t', express.text(), (_req, res) => { res.send('ok'); }); });
+      await call('/t', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'z'.repeat(10_000) });
+      const parsed = JSON.parse(transport.spans[0].attributes['http.request_body'] as string);
+      expect(parsed).toEqual({ _truncated: true, _size: 10_000, _preview: 'z'.repeat(512) });
+    });
+
+    it('does not serialize a raw Buffer body as JSON', async () => {
+      const call = await start({ includeRequestBody: true }, (app) => {
+        app.post('/raw', express.raw({ type: '*/*' }), (_req, res) => { res.send('ok'); });
+      });
+      await call('/raw', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'hello' });
+      await call('/raw', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'hello' });
+      expect(transport.spans[0].attributes['http.request_body']).toBe('hello');
+      expect(transport.spans[1].attributes['http.request_body']).toBeUndefined();
+    });
+
+    it('does not capture form or multipart request bodies', async () => {
+      const call = await start({ includeRequestBody: true }, (app) => {
+        app.post('/f', express.urlencoded({ extended: false }), (_req, res) => { res.send('ok'); });
+      });
+      await call('/f', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
+      expect(transport.spans[0].attributes['http.request_body']).toBeUndefined();
     });
 
     it('maxBodyLength and bodyPreviewLength are configurable, 0 drops the preview', async () => {
@@ -154,6 +177,20 @@ describe('@logtide/express options', () => {
       await call('/bin');
       expect(transport.spans[0].attributes['http.response_body']).toBe('plain');
       expect(transport.spans[1].attributes['http.response_body']).toBeUndefined();
+    });
+
+    it('does not capture event streams or PDFs sent as a Buffer', async () => {
+      const call = await start({ includeResponseBody: true }, (app) => {
+        app.get('/sse', (_req, res) => { res.type('text/event-stream').send('data: x\n\n'); });
+        app.get('/pdf', (_req, res) => { res.type('application/pdf').send(Buffer.from('%PDF-1.4')); });
+        app.get('/vnd', (_req, res) => { res.type('application/vnd.api+json').send(Buffer.from('{"a":1}')); });
+      });
+      await call('/sse');
+      await call('/pdf');
+      await call('/vnd');
+      expect(transport.spans[0].attributes['http.response_body']).toBeUndefined();
+      expect(transport.spans[1].attributes['http.response_body']).toBeUndefined();
+      expect(transport.spans[2].attributes['http.response_body']).toBe('{"a":1}');
     });
 
     it('does not capture responses unless asked', async () => {

@@ -7,17 +7,24 @@ import {
   GlobalErrorIntegration,
   startServerSpan,
   getServerSpan,
-  captureBody,
+  captureRequestBody,
+  captureResponseBody,
   joinRoutePath,
   maskIdSegments,
 } from '@logtide/core';
 
 export interface LogtideExpressOptions extends ClientOptions, ServerSpanOptions {
+  /**
+   * Capture the parsed request body. Only JSON (`application/json`, `+json`) and text
+   * (`text/*`) content types are captured: a Buffer body is decoded as text, a stream
+   * and other content types are skipped. A `content-length` over `maxBodyLength` goes
+   * straight to the truncation marker, without serializing the body. No redaction is applied.
+   */
   includeRequestBody?: boolean;
   /**
    * Capture the response body of `res.send()` / `res.json()` when its content type
-   * is JSON or text. Streamed responses (`res.write`, `pipe`, `sendFile`) and
-   * other content types are not captured. No redaction is applied.
+   * is JSON or text (`text/event-stream` excluded). Streamed responses (`res.write`,
+   * `pipe`, `sendFile`) and other content types are not captured. No redaction is applied.
    */
   includeResponseBody?: boolean;
   /**
@@ -57,12 +64,6 @@ function routeTemplate(req: Request): string | undefined {
   const path = req.route?.path as unknown;
   if (typeof path !== 'string') return undefined;
   return joinRoutePath(maskIdSegments(req.baseUrl), path);
-}
-
-/** JSON and text content types: the only response bodies worth capturing. */
-function isTextual(contentType: unknown): boolean {
-  const value = Array.isArray(contentType) ? contentType[0] : contentType;
-  return typeof value === 'string' && /^\s*(text\/|application\/(?:[\w.+-]*\+)?json)/i.test(value);
 }
 
 /**
@@ -161,21 +162,29 @@ export function logtide(options: LogtideExpressOptions) {
       const extraAttributes: SpanAttributes = {};
 
       // Opt-in request body capture
-      if (options.includeRequestBody && req.body != null) {
+      if (options.includeRequestBody) {
         try {
-          const bodyStr = JSON.stringify(req.body);
-          if (bodyStr && bodyStr !== '{}' && bodyStr !== 'null') {
-            extraAttributes['http.request_body'] = captureBody(bodyStr, options)!;
-          }
+          const captured = captureRequestBody(
+            { body: req.body, contentType: req.headers['content-type'], contentLength: req.headers['content-length'] },
+            options,
+          );
+          if (captured) extraAttributes['http.request_body'] = captured;
         } catch {
-          // Ignore stringification errors for circular structures
+          // never break the response over a capture error
         }
       }
 
       // Opt-in response body capture
-      if (responseBody !== undefined && isTextual(res.getHeader('content-type'))) {
+      if (responseBody !== undefined) {
         try {
-          const captured = captureBody(responseBody, options);
+          const captured = captureResponseBody(
+            {
+              body: responseBody,
+              contentType: res.getHeader('content-type'),
+              contentEncoding: res.getHeader('content-encoding'),
+            },
+            options,
+          );
           if (captured) extraAttributes['http.response_body'] = captured;
         } catch {
           // never break the response over a capture error
