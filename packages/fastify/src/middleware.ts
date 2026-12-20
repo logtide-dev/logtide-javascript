@@ -6,12 +6,24 @@ import {
   ConsoleIntegration,
   GlobalErrorIntegration,
   startServerSpan,
-  captureBody,
+  captureRequestBody,
+  captureResponseBody,
 } from '@logtide/core';
 import fp from 'fastify-plugin';
 
 export interface LogtideFastifyOptions extends ClientOptions, ServerSpanOptions {
+  /**
+   * Capture the parsed request body. Only JSON (`application/json`, `+json`) and text
+   * (`text/*`) content types are captured: a Buffer body is decoded as text, a stream
+   * and other content types are skipped. A `content-length` over `maxBodyLength` goes
+   * straight to the truncation marker, without serializing the body. No redaction is applied.
+   */
   includeRequestBody?: boolean;
+  /**
+   * Capture the response payload when it is a string or Buffer with a JSON or text
+   * content type (`text/event-stream` excluded). Streams, downloads and other content
+   * types are not captured. No redaction is applied.
+   */
   includeResponseBody?: boolean;
   /**
    * Largest captured body kept as is, in characters (default 4096). A longer one
@@ -118,15 +130,18 @@ export const logtide = fp(
     // the span is finished. No redaction is applied here — gate behind the
     // option and scope to specific routes if payloads are sensitive.
     if (options.includeResponseBody) {
-      fastify.addHook('onSend', async (request: FastifyRequest, _reply: FastifyReply, payload: unknown) => {
+      fastify.addHook('onSend', async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
         try {
-          if (typeof payload === 'string') {
-            (request as { __logtideResponseBody?: string }).__logtideResponseBody = captureBody(payload, options);
-          } else if (Buffer.isBuffer(payload)) {
-            (request as { __logtideResponseBody?: string }).__logtideResponseBody = captureBody(payload, options);
-          }
+          (request as { __logtideResponseBody?: string }).__logtideResponseBody = captureResponseBody(
+            {
+              body: payload,
+              contentType: reply.getHeader('content-type'),
+              contentEncoding: reply.getHeader('content-encoding'),
+            },
+            options,
+          );
         } catch {
-          // Ignore capture errors (e.g. streams) — never break the response.
+          // Ignore capture errors, never break the response.
         }
         return payload;
       });
@@ -139,14 +154,19 @@ export const logtide = fp(
       const extraAttributes: SpanAttributes = {};
 
       // Opt-in request body capture
-      if (options.includeRequestBody && (request as unknown as { body?: unknown }).body != null) {
+      if (options.includeRequestBody) {
         try {
-          const bodyStr = JSON.stringify((request as unknown as { body?: unknown }).body);
-          if (bodyStr && bodyStr !== '{}' && bodyStr !== 'null') {
-            extraAttributes['http.request_body'] = captureBody(bodyStr, options)!;
-          }
+          const captured = captureRequestBody(
+            {
+              body: (request as unknown as { body?: unknown }).body,
+              contentType: request.headers['content-type'],
+              contentLength: request.headers['content-length'],
+            },
+            options,
+          );
+          if (captured) extraAttributes['http.request_body'] = captured;
         } catch {
-          // Ignore stringification errors for circular structures
+          // never break the response over a capture error
         }
       }
 
