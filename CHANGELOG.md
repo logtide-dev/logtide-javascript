@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-20
+
 ### Added
 
 - **`ignorePaths`** for the server integrations (`@logtide/express`, `fastify`, `hono`, `elysia`, `sveltekit`, `nuxt` and `instrumentRequest` of `@logtide/nextjs`; the check lives in `startServerSpan` of `@logtide/core`). Strings match the path exactly, RegExps are tested against it; nothing is ignored by default. An ignored request gets no span and no request log, and the handler still gets its scope (`logtideScope`, `logtideTraceId`) on an unsampled trace, so logs correlate and outgoing calls carry `traceparent` flag `00`. Nuxt takes strings only, as the module options are serialized.
