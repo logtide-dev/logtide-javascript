@@ -1,4 +1,5 @@
 import type { ClientOptions } from '@logtide/types';
+import type { ServerSpanOptions } from '@logtide/core';
 import {
   hub,
   ConsoleIntegration,
@@ -42,6 +43,8 @@ interface HandleFetchInput {
   fetch: typeof globalThis.fetch;
 }
 
+export interface LogtideHandleOptions extends ClientOptions, ServerSpanOptions {}
+
 /**
  * SvelteKit `handle` hook — creates a request span and propagates trace context.
  *
@@ -53,7 +56,7 @@ interface HandleFetchInput {
  * export const handleError = logtideHandleError();
  * ```
  */
-export function logtideHandle(options: ClientOptions) {
+export function logtideHandle(options: LogtideHandleOptions) {
   hub.init({
     service: 'sveltekit',
     ...options,
@@ -75,6 +78,8 @@ export function logtideHandle(options: ClientOptions) {
       query: event.url.search || undefined,
       headers: event.request.headers,
       clientIp: event.request.headers.get('x-forwarded-for') ?? undefined,
+      ignorePaths: options.ignorePaths,
+      trustIncomingTraceContext: options.trustIncomingTraceContext,
     });
     if (!handle) return resolve(event);
 

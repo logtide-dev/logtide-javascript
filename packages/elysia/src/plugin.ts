@@ -39,6 +39,8 @@ export function logtide(options: LogtideElysiaOptions) {
         query: url.search || undefined,
         headers: request.headers,
         clientIp: request.headers.get('x-forwarded-for') ?? undefined,
+        ignorePaths: options.ignorePaths,
+        trustIncomingTraceContext: options.trustIncomingTraceContext,
       });
       if (!handle) return;
 

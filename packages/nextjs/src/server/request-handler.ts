@@ -1,4 +1,5 @@
 import { hub, Scope, startServerSpan, getServerSpan } from '@logtide/core';
+import type { ServerSpanOptions } from '@logtide/core';
 
 /**
  * Start a server span for a request you handle yourself (a custom server, a
@@ -7,10 +8,12 @@ import { hub, Scope, startServerSpan, getServerSpan } from '@logtide/core';
  * `registerLogtide()`, which exports the spans Next.js itself produces.
  *
  * The span is named when it finishes, so pass the route template to
- * `finishRequest`.
+ * `finishRequest`. `options.ignorePaths` and `options.trustIncomingTraceContext`
+ * work as in the other server integrations.
  */
 export function instrumentRequest(
   request: { headers: Headers; method: string; url: string },
+  options: ServerSpanOptions = {},
 ): { traceId: string; spanId: string; scope: Scope; startTime: number } | null {
   const url = new URL(request.url, 'http://localhost');
 
@@ -21,6 +24,8 @@ export function instrumentRequest(
     query: url.search || undefined,
     headers: request.headers,
     clientIp: request.headers.get('x-forwarded-for') ?? undefined,
+    ignorePaths: options.ignorePaths,
+    trustIncomingTraceContext: options.trustIncomingTraceContext,
   });
   if (!handle) return null;
 

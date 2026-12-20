@@ -126,3 +126,38 @@ describe('registerLogtide', () => {
     expect(hub.getClient()).not.toBeNull();
   });
 });
+
+describe('@logtide/nextjs instrumentRequest options', () => {
+  let hub: typeof import('@logtide/core').hub;
+  let transport: ReturnType<typeof createMockTransport>;
+
+  beforeEach(async () => {
+    hub = (await import('@logtide/core')).hub;
+    await hub.close();
+    transport = createMockTransport();
+    hub.init({ dsn: 'https://lp_key@api.logtide.dev/proj', service: 'next-test', transport });
+  });
+  afterEach(async () => { await hub.close(); });
+
+  const req = (path: string, headers: Record<string, string> = {}) => ({
+    headers: new Headers(headers),
+    method: 'GET',
+    url: `http://localhost:3000${path}`,
+  });
+
+  it('ignorePaths: no span, but the caller still gets a scope', async () => {
+    const { instrumentRequest, finishRequest } = await import('../src/server/request-handler');
+    const r = instrumentRequest(req('/api/health'), { ignorePaths: ['/api/health'] })!;
+    expect(r.scope.traceId).toMatch(/^[0-9a-f]{32}$/);
+    finishRequest(r.spanId, 500, r.scope, r.startTime, '/api/health');
+    expect(transport.spans).toHaveLength(0);
+    expect(transport.logs).toHaveLength(0);
+  });
+
+  it('trustIncomingTraceContext: false starts a new trace', async () => {
+    const { instrumentRequest, finishRequest } = await import('../src/server/request-handler');
+    const r = instrumentRequest(req('/a', { traceparent: `00-${T}-${P}-01` }), { trustIncomingTraceContext: false })!;
+    finishRequest(r.spanId, 200, r.scope, r.startTime, '/a');
+    expect(transport.spans[0].traceId).not.toBe(T);
+  });
+});

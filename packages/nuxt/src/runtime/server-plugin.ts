@@ -36,6 +36,14 @@ function cleanConfig<T extends Record<string, unknown>>(config: T): T {
     if (key in out && typeof out[key] !== 'number') delete out[key];
   }
   if ('debug' in out && typeof out.debug !== 'boolean') delete out.debug;
+  if ('trustIncomingTraceContext' in out && typeof out.trustIncomingTraceContext !== 'boolean') {
+    delete out.trustIncomingTraceContext;
+  }
+  if ('ignorePaths' in out) {
+    out.ignorePaths = Array.isArray(out.ignorePaths)
+      ? out.ignorePaths.filter((p) => typeof p === 'string')
+      : undefined;
+  }
   return out as T;
 }
 
@@ -54,6 +62,9 @@ export default defineNitroPlugin((nitroApp) => {
     tracesSampleRate?: number;
     batchSize?: number;
     flushInterval?: number;
+    hostname?: string;
+    ignorePaths?: string[];
+    trustIncomingTraceContext?: boolean;
   };
 
   if (!config?.dsn && !config?.apiUrl) return;
@@ -67,6 +78,7 @@ export default defineNitroPlugin((nitroApp) => {
     release: config.release,
     debug: config.debug,
     tracesSampleRate: config.tracesSampleRate,
+    hostname: config.hostname,
     batchSize: config.batchSize,
     flushInterval: config.flushInterval,
     integrations: [new ConsoleIntegration(), new GlobalErrorIntegration()],
@@ -98,6 +110,8 @@ export default defineNitroPlugin((nitroApp) => {
       query: url.search || undefined,
       headers: getRequestHeaders(event),
       clientIp: getRequestIP(event) ?? undefined,
+      ignorePaths: config.ignorePaths,
+      trustIncomingTraceContext: config.trustIncomingTraceContext,
     });
     if (!handle) return;
 
