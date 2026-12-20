@@ -71,9 +71,15 @@ export { nowMs } from './utils/clock';
 export { detectHostname } from './utils/hostname';
 export {
   captureBody,
+  captureBodySize,
+  captureRequestBody,
+  captureResponseBody,
+  isCapturableContentType,
   DEFAULT_MAX_BODY_LENGTH,
   DEFAULT_BODY_PREVIEW_LENGTH,
   type BodyCaptureOptions,
+  type RequestBodyInput,
+  type ResponseBodyInput,
 } from './utils/body';
 export { shouldSampleTrace, samplingThreshold, rateTraceState } from './utils/sampling';
 export { exceptionAttributes, exceptionMessage } from './utils/exception';
