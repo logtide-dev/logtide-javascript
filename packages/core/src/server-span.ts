@@ -7,10 +7,11 @@
  */
 import type { Breadcrumb, Span, SpanAttributes, SpanEvent } from '@logtide/types';
 import { hub } from './hub';
+import type { LogtideClient } from './client';
 import { Scope } from './scope';
 import { getActiveSpanContext, type ActiveSpanContext } from './active-span';
 import { parseTraceparent, createTraceparent } from './utils/w3c-trace-context';
-import { generateTraceId } from './utils/trace-id';
+import { generateTraceId, generateSpanId } from './utils/trace-id';
 import { nowMs } from './utils/clock';
 import { exceptionMessage } from './utils/exception';
 
@@ -118,7 +119,69 @@ export function joinRoutePath(prefix: string | undefined, path: string | undefin
   return `${base}${tail}` || '/';
 }
 
-export interface ServerSpanInit {
+/** What a `trustIncomingTraceContext` predicate gets to look at. */
+export interface IncomingRequestInfo {
+  method: string;
+  /** Path without the query string. */
+  path: string;
+  headers: HeaderSource;
+  /** Read one request header, whatever shape `headers` has. */
+  header(name: string): string | undefined;
+}
+
+/** Options every server integration accepts and hands to `startServerSpan`. */
+export interface ServerSpanOptions {
+  /**
+   * Paths that get no server span and no request log, such as health checks.
+   * A string matches the path exactly (query string excluded); a RegExp is
+   * tested against the path. Default: none. Handlers of an ignored request still
+   * get a scope, so `logtideScope` and `logtideTraceId` stay available; its
+   * trace is unsampled, so nothing under it is exported either.
+   */
+  ignorePaths?: (string | RegExp)[];
+  /**
+   * Whether an incoming `traceparent` / `tracestate` joins this request to the
+   * caller's trace. `false` always starts a new trace; a function decides per
+   * request. Default: `true`.
+   */
+  trustIncomingTraceContext?: boolean | ((request: IncomingRequestInfo) => boolean);
+}
+
+/** True when `path` matches one of the `ignorePaths` patterns. */
+export function isIgnoredPath(path: string, patterns: (string | RegExp)[] | undefined): boolean {
+  if (!patterns) return false;
+  for (const pattern of patterns) {
+    if (typeof pattern === 'string') {
+      if (pattern === path) return true;
+    } else {
+      // a /g or /y RegExp keeps state between calls
+      pattern.lastIndex = 0;
+      if (pattern.test(path)) return true;
+    }
+  }
+  return false;
+}
+
+function trustsIncoming(init: ServerSpanInit): boolean {
+  const trust = init.trustIncomingTraceContext;
+  if (trust === undefined || trust === true) return true;
+  if (trust === false) return false;
+  try {
+    return (
+      trust({
+        method: init.method,
+        path: init.path,
+        headers: init.headers,
+        header: (name) => readHeader(init.headers, name),
+      }) !== false
+    );
+  } catch {
+    // a throwing predicate must not break the request: keep the default
+    return true;
+  }
+}
+
+export interface ServerSpanInit extends ServerSpanOptions {
   method: string;
   /** Path without the query string. */
   path: string;
@@ -162,6 +225,8 @@ export class ServerSpan {
   readonly startTime: number;
   /** True when the request is traced by an external tracer and this SDK started no span. */
   readonly external: boolean;
+  /** True for a request matched by `ignorePaths`: no span is recorded for it. */
+  readonly ignored: boolean;
   private route?: string;
   private pendingError?: unknown;
   private done = false;
@@ -172,7 +237,9 @@ export class ServerSpan {
     span: { traceId: string; spanId: string; sampled: boolean; traceState?: string },
     startTime: number,
     private readonly externalSpan?: ActiveSpanContext,
+    ignored = false,
   ) {
+    this.ignored = ignored;
     this.scope = scope;
     this.traceId = span.traceId;
     this.spanId = span.spanId;
@@ -215,6 +282,7 @@ export class ServerSpan {
   finish(opts: ServerSpanFinish): void {
     if (this.done) return;
     this.done = true;
+    if (this.ignored) return;
     try {
       this.complete(opts);
     } catch {
@@ -252,6 +320,7 @@ export class ServerSpan {
       ...(opts.aborted ? { 'http.request.aborted': true } : {}),
       ...opts.attributes,
     };
+    if (!this.externalSpan) this.addScopeAttributes(client, extraAttributes);
 
     if (this.externalSpan) {
       this.annotateExternal(this.externalSpan, name, route, extraAttributes, error, failed, status);
@@ -280,6 +349,29 @@ export class ServerSpan {
         this.scope,
       );
     }
+  }
+
+  /**
+   * Copy the scope's tags and user to the span, the same way fetch spans carry
+   * tags. Anything already set on the span or passed explicitly wins.
+   */
+  private addScopeAttributes(client: LogtideClient, target: SpanAttributes): void {
+    const existing = client.getSpan(this.spanId)?.attributes ?? {};
+    const add = (key: string, value: unknown): void => {
+      if (value === undefined || value === null || value === '') return;
+      if (key in existing || key in target) return;
+      target[key] = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+        ? value
+        : String(value);
+    };
+
+    const { user, tags } = this.scope;
+    if (user) {
+      add('enduser.id', user.id === undefined ? undefined : String(user.id));
+      add('user.email', user.email);
+      add('user.name', user.username);
+    }
+    for (const [key, value] of Object.entries(tags)) add(key, value);
   }
 
   private annotateExternal(
@@ -334,6 +426,26 @@ export function startServerSpan(init: ServerSpanInit): ServerSpan | undefined {
     let handle: ServerSpan;
     const external = getActiveSpanContext();
 
+    if (isIgnoredPath(path, init.ignorePaths)) {
+      // No span, no request log. The handlers still get a scope with real ids on
+      // an unsampled trace: logs correlate, outgoing calls carry sampled=00, and
+      // no child span of it is exported.
+      const traceId = trustsIncoming(init) ? extractInboundContext(init.headers).traceId : generateTraceId();
+      scope = client.createScope(traceId);
+      scope.spanId = generateSpanId();
+      scope.sampled = false;
+      handle = new ServerSpan(
+        init,
+        scope,
+        { traceId, spanId: scope.spanId, sampled: false },
+        startTime,
+        undefined,
+        true,
+      );
+      registry.set(scope, handle);
+      return handle;
+    }
+
     if (external) {
       scope = client.createScope(external.traceId);
       scope.spanId = external.spanId;
@@ -352,7 +464,9 @@ export function startServerSpan(init: ServerSpanInit): ServerSpan | undefined {
         external,
       );
     } else {
-      const inbound = extractInboundContext(init.headers);
+      const inbound = trustsIncoming(init)
+        ? extractInboundContext(init.headers)
+        : { traceId: generateTraceId() };
       scope = client.createScope(inbound.traceId);
 
       const startAttributes: SpanAttributes = {
