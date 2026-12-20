@@ -90,6 +90,11 @@ export class BatchTransport implements Transport {
     return this.logBuffer.splice(0);
   }
 
+  /** Hand back the buffered spans without sending them; see `drainPendingLogs`. */
+  drainPendingSpans(): Span[] {
+    return this.spanBuffer.splice(0);
+  }
+
   async flush(): Promise<void> {
     if (!this.circuitBreaker.canAttempt()) {
       if (this.debug) console.warn('[LogTide] Circuit breaker open, skipping flush');

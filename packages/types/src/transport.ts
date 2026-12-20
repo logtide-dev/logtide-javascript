@@ -11,4 +11,10 @@ export interface Transport {
    * pagehide), where the async flush() path cannot be awaited.
    */
   drainPendingLogs?(): InternalLogEntry[];
+  /**
+   * Optional: send the buffered-but-unsent spans right now, in a way that
+   * survives the page going away (`fetch` with `keepalive`). Fire and forget;
+   * wrappers call it on `pagehide` and when the page becomes hidden.
+   */
+  flushSpansOnUnload?(): void;
 }

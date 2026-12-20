@@ -181,3 +181,16 @@ describe('BatchTransport', () => {
     batch.destroy();
   });
 });
+
+describe('BatchTransport.drainPendingSpans', () => {
+  it('hands back the buffered spans without sending them', async () => {
+    const inner = makeMockInner();
+    const t = new BatchTransport({ inner, batchSize: 100, flushInterval: 60_000 });
+    await t.sendSpans([{ traceId: 't', spanId: 's', name: 'n', status: 'ok', startTime: 1, attributes: {} } as Span]);
+    expect(t.drainPendingSpans()).toHaveLength(1);
+    expect(t.drainPendingSpans()).toHaveLength(0);
+    await t.flush();
+    expect(inner.sentSpans).toHaveLength(0);
+    t.destroy();
+  });
+});

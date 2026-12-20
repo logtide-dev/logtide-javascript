@@ -33,6 +33,7 @@ import { BatchTransport } from './transport/batch';
 class DefaultTransport implements Transport {
   private logTransport: BatchTransport;
   private spanTransport: BatchTransport;
+  private spanExporter: OtlpHttpTransport;
 
   constructor(options: ClientOptions) {
     const dsn = resolveDSN(options);
@@ -49,12 +50,13 @@ class DefaultTransport implements Transport {
       debug: options.debug,
     });
 
+    this.spanExporter = new OtlpHttpTransport(dsn, options.service || 'unknown', {
+      environment: options.environment,
+      release: options.release,
+      hostname: options.hostname ?? detectHostname(),
+    });
     this.spanTransport = new BatchTransport({
-      inner: new OtlpHttpTransport(dsn, options.service || 'unknown', {
-        environment: options.environment,
-        release: options.release,
-        hostname: options.hostname ?? detectHostname(),
-      }),
+      inner: this.spanExporter,
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
@@ -80,6 +82,15 @@ class DefaultTransport implements Transport {
 
   drainPendingLogs(): InternalLogEntry[] {
     return this.logTransport.drainPendingLogs();
+  }
+
+  /** Export the buffered spans now with `keepalive`, for a page that is going away. */
+  flushSpansOnUnload(): void {
+    const spans = this.spanTransport.drainPendingSpans();
+    if (spans.length === 0) return;
+    this.spanExporter.sendSpans(spans, { keepalive: true }).catch(() => {
+      // the page is going away; nobody is left to retry
+    });
   }
 
   destroy(): void {

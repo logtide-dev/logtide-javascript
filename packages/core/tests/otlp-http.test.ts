@@ -126,6 +126,59 @@ describe('OtlpHttpTransport', () => {
   });
 });
 
+describe('OtlpHttpTransport keepalive', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const dsn = { apiUrl: 'http://x', apiKey: 'k' };
+  const setup = () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+
+  it('does not set keepalive by default', async () => {
+    const fetchMock = setup();
+    await new OtlpHttpTransport(dsn, 'svc').sendSpans([span()]);
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('keepalive');
+  });
+
+  it('sends one keepalive request for a small batch', async () => {
+    const fetchMock = setup();
+    await new OtlpHttpTransport(dsn, 'svc').sendSpans([span(), span({ spanId: 'c'.repeat(16) })], { keepalive: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].keepalive).toBe(true);
+    expect(fetchMock.mock.calls[0][1].headers['X-API-Key']).toBe('k');
+  });
+
+  it('splits a large batch into keepalive bodies under 60 KB, with a normal request for what is over budget', async () => {
+    const fetchMock = setup();
+    const spans = Array.from({ length: 40 }, (_, i) =>
+      span({ spanId: i.toString(16).padStart(16, '0'), attributes: { blob: 'x'.repeat(5000) } }));
+    await new OtlpHttpTransport(dsn, 'svc').sendSpans(spans, { keepalive: true });
+
+    const calls = fetchMock.mock.calls;
+    expect(calls.length).toBeGreaterThan(1);
+    const keepaliveBytes = calls.filter((c) => c[1].keepalive).reduce((n, c) => n + Buffer.byteLength(c[1].body), 0);
+    expect(keepaliveBytes).toBeLessThanOrEqual(60_000);
+    expect(calls.some((c) => c[1].keepalive)).toBe(true);
+    expect(calls.some((c) => !c[1].keepalive)).toBe(true);
+    // every span is exported exactly once
+    const ids = calls.flatMap((c) => JSON.parse(c[1].body).resourceSpans[0].scopeSpans[0].spans.map((x: any) => x.spanId));
+    expect(ids.sort()).toEqual(spans.map((x) => x.spanId).sort());
+  });
+
+  it('uses a normal request for a single span over the limit', async () => {
+    const fetchMock = setup();
+    await new OtlpHttpTransport(dsn, 'svc').sendSpans([span({ attributes: { blob: 'x'.repeat(70_000) } })], { keepalive: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('keepalive');
+  });
+
+  it('rejects when an export fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, text: async () => 'no' }));
+    await expect(new OtlpHttpTransport(dsn, 'svc').sendSpans([span()], { keepalive: true })).rejects.toThrow(/HTTP 500/);
+  });
+});
+
 describe('host.name resource attribute', () => {
   it('is added when a hostname is given and absent otherwise', () => {
     const attrs = (o?: { hostname?: string }) =>

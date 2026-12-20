@@ -130,6 +130,25 @@ export function toOtlpTracePayload(
   };
 }
 
+/**
+ * Browsers cap the bodies of in-flight `keepalive` requests at 64 KiB in total;
+ * stay under it. A chunk that does not fit goes out as a normal request.
+ */
+export const KEEPALIVE_MAX_BYTES = 60_000;
+
+function byteLength(text: string): number {
+  return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length;
+}
+
+export interface SendSpansOptions {
+  /**
+   * Send with `fetch(..., { keepalive: true })` so the request outlives the page
+   * (`pagehide`). The batch is split into bodies under ~60 KB; a span too big
+   * for that, or what exceeds the keepalive budget, uses a normal request.
+   */
+  keepalive?: boolean;
+}
+
 /** OTLP/HTTP transport that sends traces to /v1/otlp/traces. */
 export class OtlpHttpTransport implements Transport {
   private dsn: DSN;
@@ -154,17 +173,50 @@ export class OtlpHttpTransport implements Transport {
     // OTLP transport only handles spans; logs go via LogtideHttpTransport.
   }
 
-  async sendSpans(spans: Span[]): Promise<void> {
+  async sendSpans(spans: Span[], options?: SendSpansOptions): Promise<void> {
     // Spans of an unsampled trace only exist to propagate ids; never export them.
     const exportable = spans.filter((s) => s.sampled !== false);
     if (exportable.length === 0) return;
 
-    const payload = toOtlpTracePayload(exportable, this.serviceName, {
-      environment: this.environment,
-      release: this.release,
-      hostname: this.hostname,
-    });
+    if (!options?.keepalive) {
+      await this.post(this.serialize(exportable), false);
+      return;
+    }
 
+    // keepalive: bodies under the browser's limit, in order; what does not fit goes out normally
+    let budget = KEEPALIVE_MAX_BYTES;
+    const requests: Promise<void>[] = [];
+    const visit = (batch: Span[]): void => {
+      const body = this.serialize(batch);
+      const bytes = byteLength(body);
+      if (bytes <= budget) {
+        budget -= bytes;
+        requests.push(this.post(body, true));
+      } else if (bytes > KEEPALIVE_MAX_BYTES && batch.length > 1) {
+        const mid = Math.ceil(batch.length / 2);
+        visit(batch.slice(0, mid));
+        visit(batch.slice(mid));
+      } else {
+        requests.push(this.post(body, false));
+      }
+    };
+    visit(exportable);
+    const results = await Promise.allSettled(requests);
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  private serialize(spans: Span[]): string {
+    return JSON.stringify(
+      toOtlpTracePayload(spans, this.serviceName, {
+        environment: this.environment,
+        release: this.release,
+        hostname: this.hostname,
+      }),
+    );
+  }
+
+  private async post(body: string, keepalive: boolean): Promise<void> {
     const response = await withoutTracing(() =>
       fetch(`${this.dsn.apiUrl}/v1/otlp/traces`, {
         method: 'POST',
@@ -172,7 +224,8 @@ export class OtlpHttpTransport implements Transport {
           'Content-Type': 'application/json',
           'X-API-Key': this.dsn.apiKey,
         },
-        body: JSON.stringify(payload),
+        body,
+        ...(keepalive ? { keepalive: true } : {}),
       }),
     );
 
