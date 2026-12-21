@@ -14,6 +14,11 @@ export interface WrapOptions {
   provider?: string;
   /** Make the calls children of this scope's span (for example `req.logtideScope`). */
   scope?: Scope;
+  /**
+   * The Anthropic client records OpenTelemetry spans of its own, which the
+   * wrapper turns off so that a call is not counted twice. Default false.
+   */
+  keepClientTelemetry?: boolean;
 }
 
 /** The methods to record, at their place in the client. */
@@ -36,9 +41,48 @@ const RAW = Symbol.for('@logtide/ai.raw');
 
 const isEndpoint = (node: Surface | Endpoint): node is Endpoint => typeof (node as Endpoint).response === 'function';
 
+/** What a copy of the client takes from it when made, and the application may change later. */
+const COPIED = ['apiKey', 'authToken', 'baseURL', 'timeout', 'maxRetries'];
+
+/**
+ * A copy of `client` with its own tracing off, when that tracing would record
+ * something: `@anthropic-ai/sdk` has it on by default, live as soon as the
+ * application registers a tracer provider. The client itself is not touched.
+ */
+function quietCopy(client: any): () => any {
+  let copy: any;
+  let from: unknown[] = [];
+  return () => {
+    if (!hub.getClient()) return undefined;
+    const settled = client.openTelemetry;
+    if (!settled?.traces?.enabled || typeof client.withOptions !== 'function') return undefined;
+    const registered = (globalThis as any)[Symbol.for('opentelemetry.js.api.1')];
+    if (!settled.tracerProvider && !registered?.trace) return undefined;
+    const now = COPIED.map((key) => client[key]);
+    if (!copy || now.some((value, i) => value !== from[i])) {
+      from = now;
+      copy = client.withOptions({ openTelemetry: false });
+    }
+    return copy;
+  };
+}
+
+/** `quiet`'s version of a resource method, unless the application replaced it on its own client. */
+function silenced(quiet: () => any, path: string[], resource: any, create: unknown): any {
+  let found: any;
+  safe(() => {
+    let other = quiet();
+    for (const key of path) other = other?.[key];
+    if (other && other.create === create) found = other;
+  });
+  return found ?? resource;
+}
+
 function recorded(
   resource: unknown,
   create: (...args: any[]) => any,
+  quiet: () => any,
+  path: string[],
   endpoint: Endpoint,
   provider: string,
   options: WrapOptions,
@@ -68,8 +112,9 @@ function recorded(
     if (!call) return create.apply(resource, args);
 
     let result: any;
+    const target = options.keepClientTelemetry ? resource : silenced(quiet, path, resource, create);
     try {
-      result = create.apply(resource, args);
+      result = create.apply(target, args);
     } catch (error) {
       call.recordError(error);
       call.end();
@@ -88,27 +133,23 @@ function providerConversation(body: any): string | undefined {
   return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
-/** The context of a helper call; `made` is that of the object the helper belongs to. */
-function capture(options: WrapOptions, made?: CallContext): CallContext {
+/** The context of a helper call: always that of now, never of when its object was made. */
+function capture(options: WrapOptions): CallContext {
   const current = currentContext();
   // a helper called by another helper stays where the first one was called
   if (current?.parent) return current;
-  const parent = parentOf(options.scope);
-  return {
-    conversationId: current?.conversationId ?? made?.conversationId,
-    parent: parent.traceId ? parent : (made?.parent ?? parent),
-  };
+  return { conversationId: current?.conversationId, parent: parentOf(options.scope) };
 }
 
 /**
  * A helper of the client (`stream`, `runTools`, `toolRunner`, `thread`, ...)
  * may send its requests later: conversation and parent are those of this call.
  */
-function helper(fn: (...args: any[]) => any, options: WrapOptions, made?: CallContext) {
+function helper(fn: (...args: any[]) => any, options: WrapOptions) {
   return (...args: any[]) => {
     let context: CallContext | undefined;
     safe(() => {
-      if (hub.getClient()) context = capture(options, made);
+      if (hub.getClient()) context = capture(options);
     });
     if (!context) return fn(...args);
     const result = runInContext(context, () => fn(...args));
@@ -139,7 +180,7 @@ function keepContext(result: any, context: CallContext, options: WrapOptions): v
   } else if (typeof result?.send === 'function' && typeof result.fork === 'function') {
     // a message thread
     for (const method of THREAD_METHODS) {
-      if (typeof result[method] === 'function') result[method] = helper(result[method].bind(result), options, context);
+      if (typeof result[method] === 'function') result[method] = helper(result[method].bind(result), options);
     }
   }
 }
@@ -147,8 +188,10 @@ function keepContext(result: any, context: CallContext, options: WrapOptions): v
 function wrapClient<T extends object>(client: T, surface: Surface, provider: string, options: WrapOptions): T {
   const target: any = (client as any)[RAW] ?? client;
   let root: any;
+  const quiet = quietCopy(target);
 
-  const proxy = (node: any, tree: Surface, isRoot: boolean): any => {
+  const proxy = (node: any, tree: Surface, path: string[]): any => {
+    const isRoot = path.length === 0;
     const cache = new Map<PropertyKey, { from: unknown; to: unknown }>();
     const cached = (key: PropertyKey, from: unknown, make: () => unknown) => {
       let entry = cache.get(key);
@@ -160,14 +203,22 @@ function wrapClient<T extends object>(client: T, surface: Surface, provider: str
         if (isRoot && key === RAW) return obj;
         // the client's own helpers call `this._client.….create`: keep them on the wrapper
         if (!isRoot && key === '_client') return root;
+        // the client's helpers start spans of their own from this
+        if (isRoot && key === '_tracer' && !options.keepClientTelemetry) {
+          let off = false;
+          safe(() => (off = !!quiet()));
+          if (off) return undefined;
+        }
         const value = Reflect.get(obj, key, obj);
         const sub = typeof key === 'string' && Object.prototype.hasOwnProperty.call(tree, key) ? tree[key] : undefined;
         if (sub) {
           if (isEndpoint(sub)) {
             if (typeof value !== 'function') return value;
-            return cached(key, value, () => recorded(obj, value, sub, provider, options));
+            return cached(key, value, () => recorded(obj, value, quiet, path, sub, provider, options));
           }
-          return value && typeof value === 'object' ? cached(key, value, () => proxy(value, sub, false)) : value;
+          return value && typeof value === 'object'
+            ? cached(key, value, () => proxy(value, sub, [...path, key as string]))
+            : value;
         }
         if (typeof value !== 'function' || key === 'constructor') return value;
         if (!isRoot) return cached(key, value, () => helper(value.bind(receiver), options));
@@ -181,7 +232,7 @@ function wrapClient<T extends object>(client: T, surface: Surface, provider: str
     });
   };
 
-  root = proxy(target, surface, true);
+  root = proxy(target, surface, []);
   return root;
 }
 
@@ -190,10 +241,11 @@ function wrapClient<T extends object>(client: T, surface: Surface, provider: str
  * responses and embeddings calls as spans. `client` itself is not changed.
  */
 export function wrapOpenAI<T extends object>(client: T, options: WrapOptions = {}): T {
-  return wrapClient(client, OPENAI, 'openai', options);
+  // copied: the caller may reuse and change the object for another client
+  return wrapClient(client, OPENAI, 'openai', { ...options });
 }
 
 /** The same for an Anthropic client and its messages API. */
 export function wrapAnthropic<T extends object>(client: T, options: WrapOptions = {}): T {
-  return wrapClient(client, ANTHROPIC, 'anthropic', options);
+  return wrapClient(client, ANTHROPIC, 'anthropic', { ...options });
 }
