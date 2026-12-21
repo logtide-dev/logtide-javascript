@@ -47,6 +47,25 @@ function part(block: any): AiPart[] {
 const parts = (content: unknown): AiPart[] =>
   typeof content === 'string' ? textPart(content) : list(content).flatMap(part);
 
+const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+
+/**
+ * With `usage.iterations` (compaction, fallback, advisor) the top-level counts
+ * cover only part of the request: the API defines the total as the sum of all.
+ */
+function totalUsage(usage: any): any {
+  const entries = list(usage.iterations);
+  const complete = entries.every((e) => typeof e.input_tokens === 'number' && typeof e.output_tokens === 'number');
+  if (!entries.length || !complete) return usage;
+  const total: Record<string, number> = {};
+  for (const entry of entries) {
+    for (const field of USAGE_FIELDS) {
+      if (typeof entry[field] === 'number') total[field] = (total[field] ?? 0) + entry[field];
+    }
+  }
+  return total;
+}
+
 export const messages: Endpoint = {
   operation: 'chat',
   request(body, capture) {
@@ -57,8 +76,8 @@ export const messages: Endpoint = {
     };
   },
   response(call, data) {
-    const usage = data.usage;
-    if (usage) {
+    if (data.usage) {
+      const usage = totalUsage(data.usage);
       const read = usage.cache_read_input_tokens;
       const creation = usage.cache_creation_input_tokens;
       call.recordUsage({
@@ -96,7 +115,9 @@ export const messages: Endpoint = {
         if (event.type === 'message_start') {
           data.id = event.message.id;
           data.model = event.message.model;
-          usage(event.message.usage);
+          // its `output_tokens` is a placeholder until a later event says otherwise
+          const { output_tokens, iterations, ...known } = event.message.usage ?? {};
+          usage(known);
         } else if (event.type === 'message_delta') {
           if (event.delta?.stop_reason) data.stop_reason = event.delta.stop_reason;
           usage(event.usage);
