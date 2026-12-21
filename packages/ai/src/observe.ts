@@ -110,6 +110,16 @@ function isStream(data: any): boolean {
   return typeof data?.[Symbol.asyncIterator] === 'function';
 }
 
+/** Records what a call rejected with, and ends it. */
+function failed(call: Call, error: unknown, streaming: boolean): void {
+  safe(() => {
+    // a stream the caller gave up on before the answer started is abandoned, not failed
+    const aborted = (error as { constructor?: { name?: string } } | null)?.constructor?.name === 'APIUserAbortError';
+    if (!(streaming && aborted)) call.recordError(error);
+  });
+  call.end();
+}
+
 /** Where the parsed body of one call ends up; only the first time counts. */
 function receiver(call: Call, endpoint: Endpoint, streaming: boolean) {
   let seen = false;
@@ -134,11 +144,15 @@ const isApiPromise = (p: any): boolean =>
  * Hook the places where an `APIPromise` is consumed. Nothing is subscribed here:
  * a promise nobody reads keeps its behaviour, unhandled rejection included.
  */
-function observeApiPromise(promise: any, received: (data: unknown, stream?: boolean) => void, call: Call): void {
+function observeApiPromise(
+  promise: any,
+  received: (data: unknown, stream?: boolean) => void,
+  call: Call,
+  streaming: boolean,
+): void {
   let parsing = false;
   const fail = (error: unknown): never => {
-    call.recordError(error);
-    call.end();
+    failed(call, error, streaming);
     throw error;
   };
 
@@ -186,7 +200,7 @@ function observeApiPromise(promise: any, received: (data: unknown, stream?: bool
 export function observeResult(result: any, call: Call, endpoint: Endpoint, streaming: boolean): any {
   const received = receiver(call, endpoint, streaming);
   if (isApiPromise(result)) {
-    observeApiPromise(result, received, call);
+    observeApiPromise(result, received, call, streaming);
     return result;
   }
   if (result instanceof Promise && result.constructor === Promise) {
@@ -196,8 +210,7 @@ export function observeResult(result: any, call: Call, endpoint: Endpoint, strea
         return data;
       },
       (error) => {
-        call.recordError(error);
-        call.end();
+        failed(call, error, streaming);
         throw error;
       },
     );

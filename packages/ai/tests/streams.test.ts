@@ -97,6 +97,23 @@ describe('A03 streaming abandoned', () => {
     expect((await abandoned()).attrs['gen_ai.usage.input_tokens']).toBe(10);
   });
 
+  it('abort before the response has arrived', async () => {
+    fake.reply(() => {});
+    const controller = new AbortController();
+    const pending = wrapOpenAI(fake.openai()).chat.completions.create(
+      { model: 'gpt-4o', messages: hi, stream: true },
+      { signal: controller.signal },
+    );
+    setTimeout(() => controller.abort(), 30);
+    await expect(pending).rejects.toBeInstanceOf(OpenAI.APIUserAbortError);
+    await abandoned();
+    fake.reset();
+    const stream = wrapAnthropic(fake.anthropic()).messages.stream({ model: 'claude-x', max_tokens: 9, messages: hi });
+    setTimeout(() => stream.abort(), 30);
+    await expect(stream.done()).rejects.toThrow();
+    await abandoned();
+  });
+
   it('break out of an Anthropic raw stream', async () => {
     partial(messageEvents().slice(0, 3), true);
     const stream = await wrapAnthropic(fake.anthropic()).messages.create({ model: 'claude-x', max_tokens: 9, messages: hi, stream: true });
