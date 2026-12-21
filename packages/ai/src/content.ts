@@ -107,23 +107,54 @@ function filePart(part: Record<string, unknown>): AiPart | undefined {
   };
 }
 
+/** Run `fn` on each item of a list; an item it cannot read is dropped, not the rest. */
+export function each<T>(items: unknown, fn: (item: any) => T[]): T[] {
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((item) => {
+    if (!item) return [];
+    try {
+      return fn(item);
+    } catch {
+      return [];
+    }
+  });
+}
+
 /**
  * Content written by hand, or returned by a tool, may still carry file bytes or
  * links at any depth. A URL inside ordinary text stays. With `parts` false (the
  * arguments of a tool) only values that are a whole `data:` URL are replaced.
+ *
+ * The result can always be written as JSON: a value that cannot be is replaced
+ * or left out, alone.
  */
-function scrub(value: unknown, parts = true): unknown {
+function scrub(value: unknown, parts = true, above = new Set<object>()): unknown {
   if (typeof value === 'string') return WHOLE_DATA_URL.test(value) ? urlPart('file', value) : value;
-  if (Array.isArray(value)) return value.map((v) => scrub(v, parts));
+  if (typeof value === 'bigint') return String(value);
   if (!value || typeof value !== 'object') return value;
-  if (ArrayBuffer.isView(value)) return { type: 'blob', modality: 'file', size: value.byteLength };
-  const object = value as Record<string, unknown>;
-  if (typeof object.toJSON === 'function') return scrub(object.toJSON(), parts);
-  const reduced = parts ? filePart(object) : undefined;
-  if (reduced) return reduced;
-  return Object.fromEntries(
-    Object.entries(object).map(([key, v]) => [key, scrub(v, parts && key !== 'arguments')]),
-  );
+  if (above.has(value)) return '[circular]';
+  above.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((v) => scrub(v, parts, above)).filter((v) => v !== undefined);
+    if (ArrayBuffer.isView(value)) return { type: 'blob', modality: 'file', size: value.byteLength };
+    const object = value as Record<string, unknown>;
+    if (typeof object.toJSON === 'function') return scrub(object.toJSON(), parts, above);
+    const reduced = parts ? filePart(object) : undefined;
+    if (reduced) return reduced;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(object)) {
+      try {
+        out[key] = scrub(object[key], parts && key !== 'arguments', above);
+      } catch {
+        // this value alone cannot be read
+      }
+    }
+    return out;
+  } catch {
+    return undefined;
+  } finally {
+    above.delete(value);
+  }
 }
 
 const CUT = '…[truncated]';
@@ -153,7 +184,7 @@ function shrink(value: unknown, fallback: unknown): string {
 
 /** Messages as JSON: the oldest go first, then long strings are shortened. */
 export function messagesJson(input: AiMessage[]): string {
-  const messages = scrub(input) as AiMessage[];
+  const messages = (scrub(input) as AiMessage[]).filter((m) => m && typeof m === 'object');
   const json = JSON.stringify(messages);
   if (json.length <= MAX_CONTENT_LENGTH) return json;
 
@@ -172,7 +203,7 @@ export function messagesJson(input: AiMessage[]): string {
 }
 
 export function partsJson(input: AiPart[]): string {
-  const parts = scrub(input) as AiPart[];
+  const parts = (scrub(input) as AiPart[]).filter((p) => p && typeof p === 'object');
   const json = JSON.stringify(parts);
   if (json.length <= MAX_CONTENT_LENGTH) return json;
   return shrink(parts, [{ type: 'text', content: '[truncated]' }]);

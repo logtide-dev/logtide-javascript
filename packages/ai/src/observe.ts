@@ -3,6 +3,7 @@
  * replacing it. Both official clients return an `APIPromise` that reads the body
  * only when awaited, so the hooks go on its parsing steps, never on `then`.
  */
+import { nowMs } from '@logtide/core';
 import { safe, type Call } from './call';
 import { clampText } from './content';
 import { sseReader } from './sse';
@@ -28,15 +29,20 @@ interface Sink {
 function sinkFor(call: Call, endpoint: Endpoint): Sink {
   const collected = endpoint.stream?.(call.captureContent);
   let done = false;
+  let lastByte = nowMs();
   const finish = (failure?: () => void) => {
     if (done) return;
     done = true;
+    // a stream that did not fail ended with its last byte, however late that is noticed
+    if (!failure) call.endTime = lastByte;
     if (collected) safe(() => endpoint.response(call, collected.result()));
     if (failure) safe(failure);
     call.end();
   };
+  call.abandon = () => finish();
   return {
     chunk: (value) => {
+      lastByte = nowMs();
       if (!done) safe(() => collected?.add(value));
     },
     end: () => finish(),

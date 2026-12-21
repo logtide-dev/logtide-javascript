@@ -1,5 +1,5 @@
 import type { AiMessage, AiPart } from './content';
-import { blobPart, parseArguments, textPart, urlPart } from './content';
+import { blobPart, each, parseArguments, textPart, urlPart } from './content';
 import type { Endpoint } from './observe';
 
 const list = (v: unknown): any[] => (Array.isArray(v) ? v.filter(Boolean) : []);
@@ -33,7 +33,10 @@ function part(block: any): AiPart[] {
 }
 
 const parts = (content: unknown): AiPart[] =>
-  typeof content === 'string' ? textPart(content) : list(content).flatMap(part);
+  typeof content === 'string' ? textPart(content) : each(content, part);
+
+const text = (value: unknown, fallback: string): string => (typeof value === 'string' ? value : fallback);
+const isText = (value: unknown): value is string => typeof value === 'string';
 
 const toolCall = (id: unknown, name: unknown, args: unknown): AiPart => ({
   type: 'tool_call',
@@ -49,7 +52,7 @@ const toolResponse = (id: unknown, response: unknown): AiPart => ({
 });
 
 function chatMessage(message: any): AiMessage {
-  const role = String(message.role);
+  const role = text(message.role, 'unknown');
   if (role === 'tool' || role === 'function') {
     return { role, parts: [toolResponse(message.tool_call_id ?? message.name, message.content)] };
   }
@@ -58,10 +61,12 @@ function chatMessage(message: any): AiMessage {
     if (message.audio.data) out.push(blobPart('audio', undefined, message.audio.data), ...textPart(message.audio.transcript));
     else out.push({ type: 'file', modality: 'audio' });
   }
-  for (const call of list(message.tool_calls)) {
-    const fn = call.function ?? call.custom;
-    out.push(toolCall(call.id, fn?.name, fn?.arguments ?? fn?.input));
-  }
+  out.push(
+    ...each(message.tool_calls, (call) => {
+      const fn = call.function ?? call.custom;
+      return [toolCall(call.id, fn?.name, fn?.arguments ?? fn?.input)];
+    }),
+  );
   if (message.function_call) out.push(toolCall(undefined, message.function_call.name, message.function_call.arguments));
   return { role, parts: out };
 }
@@ -71,7 +76,7 @@ function item(entry: any): AiMessage {
   switch (entry.type) {
     case undefined:
     case 'message':
-      return { role: String(entry.role), parts: parts(entry.content) };
+      return { role: text(entry.role, 'unknown'), parts: parts(entry.content) };
     case 'function_call':
     case 'custom_tool_call':
       return { role: 'assistant', parts: [toolCall(entry.call_id, entry.name, entry.arguments ?? entry.input)] };
@@ -81,7 +86,7 @@ function item(entry: any): AiMessage {
     case 'reasoning':
       return {
         role: 'assistant',
-        parts: list(entry.summary).flatMap((s) => (s.text ? [{ type: 'reasoning', content: s.text }] : [])),
+        parts: each(entry.summary, (s) => (s.text ? [{ type: 'reasoning', content: s.text }] : [])),
       };
     default:
       // other tools and references: only their kind
@@ -91,7 +96,7 @@ function item(entry: any): AiMessage {
 
 export const chatCompletions: Endpoint = {
   operation: 'chat',
-  request: (body, capture) => (capture ? { inputMessages: list(body.messages).map(chatMessage) } : {}),
+  request: (body, capture) => (capture ? { inputMessages: each(body.messages, (m) => [chatMessage(m)]) } : {}),
   response(call, data) {
     const usage = data.usage;
     if (usage) {
@@ -108,11 +113,11 @@ export const chatCompletions: Endpoint = {
       id: data.id,
       finishReasons: choices.map((c) => c.finish_reason),
       outputMessages: call.captureContent
-        ? choices.flatMap((c) => {
+        ? each(choices, (c) => {
             if (!c.message) return [];
-            const message = chatMessage({ role: 'assistant', ...c.message });
+            const message = chatMessage({ ...c.message, role: text(c.message.role, 'assistant') });
             return message.parts.length
-              ? [{ ...message, ...(c.finish_reason ? { finish_reason: c.finish_reason } : {}) }]
+              ? [{ ...message, ...(isText(c.finish_reason) ? { finish_reason: c.finish_reason } : {}) }]
               : [];
           })
         : undefined,
@@ -131,13 +136,13 @@ export const chatCompletions: Endpoint = {
           if (c.finish_reason) choice.finish_reason = c.finish_reason;
           if (!capture || !c.delta) continue;
           const { message } = choice;
-          if (c.delta.content) message.content = (message.content ?? '') + c.delta.content;
-          if (c.delta.refusal) message.refusal = (message.refusal ?? '') + c.delta.refusal;
+          if (isText(c.delta.content) && c.delta.content) message.content = (message.content ?? '') + c.delta.content;
+          if (isText(c.delta.refusal) && c.delta.refusal) message.refusal = (message.refusal ?? '') + c.delta.refusal;
           for (const t of list(c.delta.tool_calls)) {
             const tool = (message.tool_calls[t.index ?? 0] ??= { function: { arguments: '' } });
             if (t.id) tool.id = t.id;
-            if (t.function?.name) tool.function.name = t.function.name;
-            tool.function.arguments += t.function?.arguments ?? '';
+            if (isText(t.function?.name)) tool.function.name = t.function.name;
+            if (isText(t.function?.arguments)) tool.function.arguments += t.function.arguments;
           }
         }
       },
@@ -155,7 +160,7 @@ export const responses: Endpoint = {
       inputMessages:
         typeof body.input === 'string'
           ? [{ role: 'user', parts: textPart(body.input) }]
-          : list(body.input).map(item),
+          : each(body.input, (entry) => [item(entry)]),
     };
   },
   response(call, data) {
@@ -177,7 +182,7 @@ export const responses: Endpoint = {
           : undefined;
     let outputMessages: AiMessage[] | undefined;
     if (call.captureContent) {
-      const out = list(data.output).flatMap((entry) => item(entry).parts);
+      const out = each(data.output, (entry) => item(entry).parts);
       if (out.length) outputMessages = [{ role: 'assistant', parts: out, ...(reason ? { finish_reason: reason } : {}) }];
     }
     call.recordResponse({ model: data.model, id: data.id, finishReasons: [reason], outputMessages });
@@ -193,7 +198,8 @@ export const responses: Endpoint = {
   stream(capture) {
     let response: any = {};
     const items: any[] = [];
-    const text = (event: any, type: string, field: string) => {
+    const append = (event: any, type: string, field: string) => {
+      if (!isText(event.delta)) return;
       const entry = (items[event.output_index] ??= { type: 'message', role: 'assistant' });
       const content = (entry.content ??= []);
       const block = (content[event.content_index] ??= { type, [field]: '' });
@@ -208,12 +214,12 @@ export const responses: Endpoint = {
           // copied: the client's helpers build on the objects they receive
           items[event.output_index] = structuredClone(event.item);
         } else if (event.type === 'response.output_text.delta') {
-          text(event, 'output_text', 'text');
+          append(event, 'output_text', 'text');
         } else if (event.type === 'response.refusal.delta') {
-          text(event, 'refusal', 'refusal');
+          append(event, 'refusal', 'refusal');
         } else if (event.type === 'response.function_call_arguments.delta') {
           const entry = items[event.output_index];
-          if (entry) entry.arguments = (entry.arguments ?? '') + event.delta;
+          if (entry && isText(event.delta)) entry.arguments = (entry.arguments ?? '') + event.delta;
         }
       },
       result: () => ({

@@ -85,15 +85,52 @@ function errorType(error: unknown): string {
 const MAX_OPEN_CALLS = 1000;
 const openCalls = new Set<Call>();
 
+/**
+ * Streams still open when the SDK is closed, or when the process has nothing
+ * left to do, are ended with what they had received. Returns how many.
+ */
+function endOpenStreams(client: LogtideClient): number {
+  let ended = 0;
+  for (const call of [...openCalls]) {
+    if (call.client !== client || !call.abandon) continue;
+    ended++;
+    safe(call.abandon);
+  }
+  return ended;
+}
+
+// one per copy of this module: each drains its own calls
+const INTEGRATION = `@logtide/ai:${Math.random().toString(36).slice(2)}`;
+let watchingExit = false;
+
+function watchShutdown(client: LogtideClient): void {
+  // `close()` tears integrations down before its last flush
+  client.addIntegration({ name: INTEGRATION, setup() {}, teardown: () => void endOpenStreams(client) });
+  const proc = (globalThis as { process?: { on?: (event: string, listener: () => void) => void } }).process;
+  if (watchingExit || !proc?.on) return;
+  watchingExit = true;
+  proc.on('beforeExit', () => {
+    safe(() => {
+      const current = hub.getClient();
+      // nothing ended, nothing to send: a flush each time would keep the process alive
+      if (current && endOpenStreams(current) > 0) current.flush().catch(() => {});
+    });
+  });
+}
+
 export class Call implements AiCall {
   private attributes: SpanAttributes = {};
   private events: SpanEvent[] = [];
   private failed = false;
   private statusMessage?: string;
   private ended = false;
+  /** Set for a call whose stream is being read: ends it with what has arrived. */
+  abandon?: () => void;
+  /** When the call really ended, if that is not when `end` is called. */
+  endTime?: number;
 
   constructor(
-    private client: LogtideClient,
+    readonly client: LogtideClient,
     private span: Span,
     readonly captureContent: boolean,
   ) {
@@ -124,9 +161,9 @@ export class Call implements AiCall {
     safe(() => {
       if (isText(response.model)) this.attributes['gen_ai.response.model'] = response.model;
       if (isText(response.id)) this.attributes['gen_ai.response.id'] = response.id;
-      const reasons = response.finishReasons?.filter(isText);
-      if (reasons?.length) this.attributes['gen_ai.response.finish_reasons'] = reasons;
-      if (this.captureContent && response.outputMessages?.length) {
+      const reasons = Array.isArray(response.finishReasons) ? response.finishReasons.filter(isText) : [];
+      if (reasons.length) this.attributes['gen_ai.response.finish_reasons'] = reasons;
+      if (this.captureContent && Array.isArray(response.outputMessages) && response.outputMessages.length) {
         this.attributes['gen_ai.output.messages'] = messagesJson(response.outputMessages);
       }
       if (this.captureContent && response.toolResult !== undefined) {
@@ -170,6 +207,7 @@ export class Call implements AiCall {
         extraAttributes: this.attributes,
         events: this.events,
         statusMessage: this.statusMessage,
+        endTime: this.endTime,
       }),
     );
   }
@@ -209,16 +247,24 @@ export function beginCall(info: AiCallInfo, parent?: Parent): Call | undefined {
   if (isText(info.model)) attributes['gen_ai.request.model'] = info.model;
   if (isText(info.toolName)) attributes['gen_ai.tool.name'] = info.toolName;
   if (isText(conversationId)) attributes['gen_ai.conversation.id'] = conversationId;
-  if (info.captureContent === true) {
+  // the input of an embedding is never recorded, and a provider's error can quote it
+  const capture = info.captureContent === true && operation !== 'embeddings';
+  if (capture) {
+    // one at a time: a value that cannot be read costs only its own attribute
     safe(() => {
-      if (info.systemInstructions?.length) {
+      if (Array.isArray(info.systemInstructions) && info.systemInstructions.length) {
         attributes['gen_ai.system_instructions'] = partsJson(info.systemInstructions);
       }
-      if (info.inputMessages?.length) attributes['gen_ai.input.messages'] = messagesJson(info.inputMessages);
-      if (info.toolArguments !== undefined) {
-        const args = valueJson(info.toolArguments, 'arguments');
-        if (args !== undefined) attributes['gen_ai.tool.call.arguments'] = args;
+    });
+    safe(() => {
+      if (Array.isArray(info.inputMessages) && info.inputMessages.length) {
+        attributes['gen_ai.input.messages'] = messagesJson(info.inputMessages);
       }
+    });
+    safe(() => {
+      if (info.toolArguments === undefined) return;
+      const args = valueJson(info.toolArguments, 'arguments');
+      if (args !== undefined) attributes['gen_ai.tool.call.arguments'] = args;
     });
   }
 
@@ -229,7 +275,8 @@ export function beginCall(info: AiCallInfo, parent?: Parent): Call | undefined {
     // inside a tool of a client's runner, the parent is that of the runner
     ...(parent ?? (info.scope ? undefined : currentContext()?.parent) ?? parentOf(info.scope)),
   });
-  return new Call(client, span, info.captureContent === true);
+  safe(() => watchShutdown(client));
+  return new Call(client, span, capture);
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { AiMessage, AiPart } from './content';
-import { blobPart, parseArguments, textPart } from './content';
+import { blobPart, each, parseArguments, textPart } from './content';
 import type { Endpoint } from './observe';
 
 const list = (v: unknown): any[] => (Array.isArray(v) ? v.filter(Boolean) : []);
@@ -45,7 +45,7 @@ function part(block: any): AiPart[] {
 }
 
 const parts = (content: unknown): AiPart[] =>
-  typeof content === 'string' ? textPart(content) : list(content).flatMap(part);
+  typeof content === 'string' ? textPart(content) : each(content, part);
 
 const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
 
@@ -72,7 +72,9 @@ export const messages: Endpoint = {
     if (!capture) return {};
     return {
       systemInstructions: parts(body.system),
-      inputMessages: list(body.messages).map((m): AiMessage => ({ role: String(m.role), parts: parts(m.content) })),
+      inputMessages: each<AiMessage>(body.messages, (m) => [
+        { role: typeof m.role === 'string' ? m.role : 'unknown', parts: parts(m.content) },
+      ]),
     };
   },
   response(call, data) {
@@ -94,7 +96,7 @@ export const messages: Endpoint = {
       const out = parts(data.content);
       if (out.length) {
         outputMessages = [
-          { role: 'assistant', parts: out, ...(data.stop_reason ? { finish_reason: data.stop_reason } : {}) },
+          { role: 'assistant', parts: out, ...(typeof data.stop_reason === 'string' ? { finish_reason: data.stop_reason } : {}) },
         ];
       }
     }
@@ -129,9 +131,11 @@ export const messages: Endpoint = {
           const block = content[event.index];
           const delta = event.delta;
           if (!block) return;
-          if (delta.type === 'text_delta') block.text += delta.text;
-          else if (delta.type === 'thinking_delta') block.thinking += delta.thinking;
-          else if (delta.type === 'input_json_delta') json[event.index] = (json[event.index] ?? '') + delta.partial_json;
+          if (delta.type === 'text_delta' && typeof delta.text === 'string') block.text += delta.text;
+          else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') block.thinking += delta.thinking;
+          else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            json[event.index] = (json[event.index] ?? '') + delta.partial_json;
+          }
         }
       },
       result: () => ({
