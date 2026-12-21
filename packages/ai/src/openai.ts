@@ -99,7 +99,7 @@ export const chatCompletions: Endpoint = {
         inputTokens: usage.prompt_tokens,
         outputTokens: usage.completion_tokens,
         cacheReadInputTokens: usage.prompt_tokens_details?.cached_tokens,
-        cacheCreationInputTokens: usage.prompt_tokens_details?.cache_write_tokens,
+        cacheWriteInputTokens: usage.prompt_tokens_details?.cache_write_tokens,
       });
     }
     const choices = list(data.choices);
@@ -165,7 +165,7 @@ export const responses: Endpoint = {
         inputTokens: usage.input_tokens,
         outputTokens: usage.output_tokens,
         cacheReadInputTokens: usage.input_tokens_details?.cached_tokens,
-        cacheCreationInputTokens: usage.input_tokens_details?.cache_write_tokens,
+        cacheWriteInputTokens: usage.input_tokens_details?.cache_write_tokens,
       });
     }
     // the API has no finish reason: an incomplete answer says why, a finished one that it is

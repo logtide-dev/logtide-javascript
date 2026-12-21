@@ -32,7 +32,7 @@ export interface AiUsage {
   inputTokens?: number | null;
   outputTokens?: number | null;
   cacheReadInputTokens?: number | null;
-  cacheCreationInputTokens?: number | null;
+  cacheWriteInputTokens?: number | null;
 }
 
 export interface AiResponse {
@@ -57,7 +57,7 @@ const USAGE_KEYS: Array<[keyof AiUsage, string]> = [
   ['inputTokens', 'gen_ai.usage.input_tokens'],
   ['outputTokens', 'gen_ai.usage.output_tokens'],
   ['cacheReadInputTokens', 'gen_ai.usage.cache_read.input_tokens'],
-  ['cacheCreationInputTokens', 'gen_ai.usage.cache_creation.input_tokens'],
+  ['cacheWriteInputTokens', 'gen_ai.usage.cache_write.input_tokens'],
 ];
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v !== '';
@@ -130,7 +130,7 @@ export class Call implements AiCall {
         this.attributes['gen_ai.output.messages'] = messagesJson(response.outputMessages);
       }
       if (this.captureContent && response.toolResult !== undefined) {
-        const result = valueJson(response.toolResult);
+        const result = valueJson(response.toolResult, 'result');
         if (result !== undefined) this.attributes['gen_ai.tool.call.result'] = result;
       }
     });
@@ -216,7 +216,7 @@ export function beginCall(info: AiCallInfo, parent?: Parent): Call | undefined {
       }
       if (info.inputMessages?.length) attributes['gen_ai.input.messages'] = messagesJson(info.inputMessages);
       if (info.toolArguments !== undefined) {
-        const args = valueJson(info.toolArguments);
+        const args = valueJson(info.toolArguments, 'arguments');
         if (args !== undefined) attributes['gen_ai.tool.call.arguments'] = args;
       }
     });

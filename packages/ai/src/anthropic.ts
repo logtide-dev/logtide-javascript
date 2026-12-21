@@ -86,7 +86,7 @@ export const messages: Endpoint = {
           typeof usage.input_tokens === 'number' ? usage.input_tokens + (read ?? 0) + (creation ?? 0) : undefined,
         outputTokens: usage.output_tokens,
         cacheReadInputTokens: read,
-        cacheCreationInputTokens: creation,
+        cacheWriteInputTokens: creation,
       });
     }
     let outputMessages: AiMessage[] | undefined;
