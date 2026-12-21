@@ -127,3 +127,11 @@ describe('SpanManager', () => {
     expect(finished!.events).toBeUndefined();
   });
 });
+
+describe('SpanManager end time', () => {
+  it('can be given when the work ended before the span is finished', () => {
+    const sm = new SpanManager();
+    const span = sm.startSpan({ name: 's' });
+    expect(sm.finishSpan(span.spanId, 'ok', { endTime: span.startTime + 5 })!.endTime).toBe(span.startTime + 5);
+  });
+});
