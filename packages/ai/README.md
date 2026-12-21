@@ -1,0 +1,107 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/logtide-dev/logtide/main/docs/images/logo.png" alt="LogTide Logo" width="400">
+</p>
+
+<h1 align="center">@logtide/ai</h1>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@logtide/ai"><img src="https://img.shields.io/npm/v/@logtide/ai?color=blue" alt="npm"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+  <a href="https://github.com/logtide-dev/logtide-javascript/releases"><img src="https://img.shields.io/github/v/release/logtide-dev/logtide-javascript" alt="Release"></a>
+</p>
+
+<p align="center">
+  Record calls to language models as spans in <a href="https://logtide.dev">LogTide</a>: conversations, tokens and errors.
+</p>
+
+---
+
+## Installation
+
+```bash
+npm install @logtide/ai @logtide/core
+```
+
+`openai` (5 or newer) and `@anthropic-ai/sdk` (0.60 or newer) are optional peer dependencies: install the one you use. Importing `@logtide/ai` loads neither. It runs on server runtimes with `AsyncLocalStorage` (Node.js, Bun, Deno, Workers with `nodejs_compat`).
+
+## Quick start
+
+```typescript
+import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
+import { hub } from '@logtide/core';
+import { wrapOpenAI, wrapAnthropic, withConversation } from '@logtide/ai';
+
+hub.init({ dsn: process.env.LOGTIDE_DSN, service: 'support-bot' });
+
+const openai = wrapOpenAI(new OpenAI());
+const anthropic = wrapAnthropic(new Anthropic());
+
+await withConversation(ticket.id, async () => {
+  const stream = openai.chat.completions.stream({ model: 'gpt-4o', messages });
+  console.log(await stream.finalContent());
+});
+```
+
+The wrapped client behaves like the original one, which is left untouched: same results, errors, promise methods (`withResponse()`, `asResponse()`) and streams. Without `hub.init` it does nothing.
+
+Recorded calls:
+
+- OpenAI: `chat.completions.create` (also through `parse`, `stream` and `runTools`), `responses.create` (also through `parse` and `stream`), `embeddings.create`
+- Anthropic: `messages.create` (also through `parse` and `stream`) and the same under `beta.messages` (also `toolRunner`)
+
+## Options
+
+```typescript
+wrapOpenAI(client, {
+  captureContent: false, // default: no prompts, answers, tool arguments or error messages
+  conversationId: 'abc', // for every call of this client; withConversation() wins over it
+  provider: 'groq',      // for OpenAI or Anthropic compatible providers
+  scope: req.logtideScope, // parent span, when you use a LogTide server integration
+});
+```
+
+A call is a child of the active OpenTelemetry span, or of the span of `scope`, or of the span active on the global scope. Otherwise it starts its own trace.
+
+## Content
+
+Content is off by default. With it off, a failed call records the error type and the HTTP status, never the provider's message, which can quote the prompt.
+
+With `captureContent: true` messages and system instructions are recorded in the OpenTelemetry GenAI shape. Images, audio and documents are replaced by their type and size, and links to them are left out. Each attribute is kept under 10 240 characters: the oldest messages are dropped first, then long strings are shortened.
+
+## Tokens
+
+`gen_ai.usage.input_tokens` is always all input tokens, cached ones included, also for Anthropic, which counts them apart. Values the provider does not send are left out. Streaming options are never added for you: to get token counts on OpenAI chat streams pass `stream_options: { include_usage: true }`.
+
+## Other providers and tools
+
+```typescript
+import { startAiCall } from '@logtide/ai';
+
+const call = startAiCall({ provider: 'mistral', model: 'mistral-large-latest' });
+try {
+  const answer = await askMistral(question);
+  call.recordResponse({ model: answer.model, id: answer.id, finishReasons: ['stop'] });
+  call.recordUsage({ inputTokens: answer.promptTokens, outputTokens: answer.completionTokens });
+} catch (error) {
+  call.recordError(error);
+  throw error;
+} finally {
+  call.end();
+}
+
+// a tool your code runs for the model
+const tool = startAiCall({ operation: 'execute_tool', toolName: 'get_order' });
+```
+
+`inputTokens` must include cached tokens. With `captureContent: true` you can pass `inputMessages` and `systemInstructions`, and `outputMessages` to `recordResponse`.
+
+## Limits
+
+- A stream span ends when the stream is read to the end, fails, is left with `break`, or its controller is aborted. A stream that is never read and never aborted records nothing.
+- A call whose promise is never awaited records nothing.
+- Not recorded: the legacy `completions` endpoint, the Assistants and Realtime APIs, batches, and reading back a background response.
+
+## License
+
+MIT
