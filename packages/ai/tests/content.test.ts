@@ -1,7 +1,7 @@
 // A06 tool calls, A07 cached tokens, A08 content off, A09 content on
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { hub } from '@logtide/core';
-import { wrapAnthropic, wrapOpenAI, startAiCall } from '../src';
+import { wrapAnthropic, wrapOpenAI, startAiCall, withConversation } from '../src';
 import {
   chatCompletion, chatStream, chunk, hi, json, message, openSse, response, sseData, startFake,
   typedStream, usageChunk, messageEvents, responseEvents, type Fake,
@@ -352,5 +352,110 @@ describe('A09 content on', () => {
     const [span] = await fake.spans();
     expect(span.status.message).toBe('400 bad thing');
     expect(span.events[0].attrs['exception.message']).toBe('400 bad thing');
+  });
+});
+
+describe('usage and contract details', () => {
+  const attrs = async () => {
+    const [span] = await fake.spans();
+    fake.reset();
+    return span.attrs;
+  };
+
+  it('the output_tokens of message_start is a placeholder: recorded only once confirmed', async () => {
+    fake.reply((_b, res) => {
+      openSse(res);
+      for (const e of messageEvents().slice(0, 3)) res.write(sseData(e, e.type));
+    });
+    const stream = await wrapAnthropic(fake.anthropic()).messages.create({ model: 'claude-x', max_tokens: 9, messages: hi, stream: true });
+    let n = 0;
+    for await (const _ of stream) if (++n === 3) break;
+    const span = await attrs();
+    expect(span['gen_ai.usage.input_tokens']).toBe(10);
+    expect(span).not.toHaveProperty('gen_ai.usage.output_tokens');
+  });
+
+  it('usage.iterations, when present, is the total: every entry is added', async () => {
+    const iterations = [
+      { type: 'compaction', input_tokens: 180, output_tokens: 35, cache_read_input_tokens: 5, cache_creation_input_tokens: 0 },
+      { type: 'message', input_tokens: 23, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 2 },
+    ];
+    const usage = { input_tokens: 23, output_tokens: 10, cache_creation_input_tokens: 2, cache_read_input_tokens: 0, iterations };
+    const expected = {
+      'gen_ai.usage.input_tokens': 210,
+      'gen_ai.usage.output_tokens': 45,
+      'gen_ai.usage.cache_read.input_tokens': 5,
+      'gen_ai.usage.cache_creation.input_tokens': 2,
+    };
+    const client = wrapAnthropic(fake.anthropic());
+    fake.reply((_b, res) => json(res, message({ usage })));
+    await client.beta.messages.create({ model: 'claude-x', max_tokens: 9, messages: hi });
+    expect(await attrs()).toMatchObject(expected);
+    fake.reply((_b, res) =>
+      typedStream(res, [
+        { type: 'message_start', message: message({ content: [], usage: { input_tokens: 23, output_tokens: 1 } }) },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage },
+        { type: 'message_stop' },
+      ]),
+    );
+    for await (const _ of await client.beta.messages.create({ model: 'claude-x', max_tokens: 9, messages: hi, stream: true }));
+    expect(await attrs()).toMatchObject(expected);
+  });
+
+  it('the conversation id of the provider request is the last resort', async () => {
+    fake.reply((_b, res) => json(res, response()));
+    const client = wrapOpenAI(fake.openai());
+    const call = (over: object) => client.responses.create({ model: 'gpt-5', input: 'hi', ...over });
+    await call({ conversation: 'conv_1' });
+    expect((await attrs())['gen_ai.conversation.id']).toBe('conv_1');
+    await call({ conversation: { id: 'conv_2' } });
+    expect((await attrs())['gen_ai.conversation.id']).toBe('conv_2');
+    await withConversation('mine', () => call({ conversation: 'conv_1' }));
+    expect((await attrs())['gen_ai.conversation.id']).toBe('mine');
+    await wrapOpenAI(fake.openai(), { conversationId: 'opt' }).responses.create({ model: 'gpt-5', input: 'hi', conversation: 'conv_1' });
+    expect((await attrs())['gen_ai.conversation.id']).toBe('opt');
+  });
+
+  it('manual tool span: internal, with arguments and result only with content on', async () => {
+    const record = (captureContent: boolean) => {
+      const call = startAiCall({ operation: 'execute_tool', toolName: 'get_order', captureContent, toolArguments: { id: 7, note: MARK } });
+      call.recordResponse({ toolResult: `shipped ${MARK}` });
+      call.end();
+    };
+    record(false);
+    const [off] = await fake.spans();
+    expect(off.kind).toBe(1);
+    expect(fake.exports.join('')).not.toContain(MARK);
+    fake.reset();
+    record(true);
+    const on = await attrs();
+    expect(JSON.parse(on['gen_ai.tool.call.arguments'])).toEqual({ id: 7, note: MARK });
+    expect(on['gen_ai.tool.call.result']).toBe(`shipped ${MARK}`);
+    const big = startAiCall({ operation: 'execute_tool', toolName: 'f', captureContent: true, toolArguments: { a: 'x'.repeat(50_000) } });
+    big.recordResponse({ toolResult: 'y'.repeat(50_000) });
+    big.end();
+    const cut = await attrs();
+    expect(cut['gen_ai.tool.call.arguments'].length).toBeLessThanOrEqual(10_240);
+    expect(JSON.parse(cut['gen_ai.tool.call.arguments']).a).toMatch(/truncated/);
+    expect(cut['gen_ai.tool.call.result'].length).toBeLessThanOrEqual(10_240);
+  });
+
+  it('files and links are removed at any depth', async () => {
+    const nested = [
+      { type: 'blob', modality: 'image', content: 'QUJD'.repeat(10) },
+      { more: [{ type: 'uri', modality: 'image', uri: 'https://x.test/?token=abc' }] },
+    ];
+    const call = startAiCall({
+      captureContent: true,
+      inputMessages: [{ role: 'tool', parts: [{ type: 'tool_call_response', id: '1', response: nested }] }],
+    });
+    call.end();
+    const tool = startAiCall({ operation: 'execute_tool', toolName: 'f', captureContent: true });
+    tool.recordResponse({ toolResult: { images: nested } });
+    tool.end();
+    await fake.spans();
+    const all = fake.exports.join('');
+    expect(all).not.toContain('QUJDQUJD');
+    expect(all).not.toContain('token=abc');
   });
 });

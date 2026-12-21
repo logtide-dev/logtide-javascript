@@ -132,6 +132,7 @@ describe('initialised', () => {
     });
     expect(JSON.parse(chat.attrs['gen_ai.output.messages'])[0].parts[0].content).toBe('yo');
     expect(tool.name).toBe('execute_tool get_order');
+    expect(tool.kind).toBe(1);
     expect(tool.attrs).toEqual({
       'gen_ai.operation.name': 'execute_tool',
       'gen_ai.tool.name': 'get_order',
@@ -140,6 +141,24 @@ describe('initialised', () => {
     });
     expect(tool.status.code).toBe(2);
     expect(fake.exports.join('')).not.toContain('secret');
+  });
+});
+
+describe('calls that never end', () => {
+  it('cannot pile up in the SDK: the oldest open ones are dropped unexported', async () => {
+    fake.init();
+    const open = () => (hub.getClient() as any).spanManager.getActiveSpans().length;
+    const before = open();
+    const own = hub.getClient()!.startSpan({ name: 'mine' });
+    const calls = Array.from({ length: 1200 }, (_, i) => startAiCall({ provider: 'x', model: `m${i}` }));
+    expect(open() - before).toBeLessThanOrEqual(1001);
+    expect((hub.getClient() as any).getSpan(own.spanId)).toBeDefined();
+    calls[0].end();
+    calls[1199].end();
+    hub.getClient()!.finishSpan(own.spanId);
+    expect((await fake.spans()).map((s) => s.name)).toEqual(['chat m1199', 'mine']);
+    for (const call of calls) call.end();
+    await hub.flush();
   });
 });
 
