@@ -60,18 +60,25 @@ export function urlPart(modality: string, url: unknown): AiPart {
   return { type: 'uri', modality };
 }
 
-/** Parts written by hand (the manual helper) may still carry file bytes or links. */
-function withoutFiles(part: AiPart): AiPart {
-  if (part.type === 'blob' && 'content' in part) return blobPart(String(part.modality), part.mime_type, part.content);
-  if (part.type === 'uri' && 'uri' in part) {
-    const { uri, ...rest } = part;
-    return rest as AiPart;
+/**
+ * Content written by hand, or returned by a tool, may still carry file bytes or
+ * links at any depth.
+ */
+function scrub(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.startsWith('data:') && value.includes(';base64,') ? urlPart('file', value) : value;
   }
-  return part;
+  if (Array.isArray(value)) return value.map(scrub);
+  if (!value || typeof value !== 'object') return value;
+  if (ArrayBuffer.isView(value)) return { type: 'blob', modality: 'file', size: value.byteLength };
+  const object = value as Record<string, unknown>;
+  if (typeof object.toJSON === 'function') return scrub(object.toJSON());
+  if (object.type === 'blob' && 'content' in object) {
+    return blobPart(String(object.modality), object.mime_type, object.content);
+  }
+  const entries = Object.entries(object).filter(([key]) => !(object.type === 'uri' && key === 'uri'));
+  return Object.fromEntries(entries.map(([key, v]) => [key, scrub(v)]));
 }
-
-const cleanMessages = (messages: AiMessage[]): AiMessage[] =>
-  messages.map((m) => (Array.isArray(m.parts) ? { ...m, parts: m.parts.map(withoutFiles) } : m));
 
 const CUT = '…[truncated]';
 
@@ -89,18 +96,18 @@ function clamp(value: unknown, max: number): unknown {
   return value;
 }
 
-/** Shorten the strings of `list` until its JSON fits; the result is always valid JSON. */
-function shrink(list: unknown[], fallback: unknown): string {
+/** Shorten the strings of `value` until its JSON fits; the result is always valid JSON. */
+function shrink(value: unknown, fallback: unknown): string {
   for (let max = MAX_CONTENT_LENGTH >> 1; max >= 32; max >>= 1) {
-    const json = JSON.stringify(clamp(list, max));
+    const json = JSON.stringify(clamp(value, max));
     if (json.length <= MAX_CONTENT_LENGTH) return json;
   }
-  return JSON.stringify([fallback]);
+  return JSON.stringify(fallback);
 }
 
 /** Messages as JSON: the oldest go first, then long strings are shortened. */
 export function messagesJson(input: AiMessage[]): string {
-  const messages = cleanMessages(input);
+  const messages = scrub(input) as AiMessage[];
   const json = JSON.stringify(messages);
   if (json.length <= MAX_CONTENT_LENGTH) return json;
 
@@ -115,16 +122,25 @@ export function messagesJson(input: AiMessage[]): string {
   }
   const trimmed = JSON.stringify(kept);
   if (trimmed.length <= MAX_CONTENT_LENGTH) return trimmed;
-  return shrink(kept, { role: kept[kept.length - 1].role, parts: textPart('[truncated]') });
+  return shrink(kept, [{ role: kept[kept.length - 1].role, parts: textPart('[truncated]') }]);
 }
 
 export function partsJson(input: AiPart[]): string {
-  const parts = input.map(withoutFiles);
+  const parts = scrub(input) as AiPart[];
   const json = JSON.stringify(parts);
   if (json.length <= MAX_CONTENT_LENGTH) return json;
-  return shrink(parts, { type: 'text', content: '[truncated]' });
+  return shrink(parts, [{ type: 'text', content: '[truncated]' }]);
 }
 
 export function clampText(value: string): string {
-  return clamp(value, MAX_CONTENT_LENGTH) as string;
+  return value.length <= MAX_CONTENT_LENGTH ? value : (clamp(value, MAX_CONTENT_LENGTH - CUT.length) as string);
+}
+
+/** Tool arguments or a tool result: text as it is, anything else as JSON. */
+export function valueJson(input: unknown): string | undefined {
+  const value = scrub(parseArguments(input));
+  if (typeof value === 'string') return clampText(value);
+  const json: string | undefined = JSON.stringify(value);
+  if (json === undefined || json.length <= MAX_CONTENT_LENGTH) return json;
+  return shrink(value, '[truncated]');
 }

@@ -1,7 +1,7 @@
 import { exceptionAttributes, exceptionMessage, getActiveSpanContext, hub, nowMs, type LogtideClient, type Scope } from '@logtide/core';
 import type { Span, SpanAttributes, SpanEvent } from '@logtide/types';
-import { currentConversation } from './context';
-import { clampText, messagesJson, partsJson, type AiMessage, type AiPart } from './content';
+import { currentContext, type Parent } from './context';
+import { clampText, messagesJson, partsJson, valueJson, type AiMessage, type AiPart } from './content';
 
 export type AiOperation = 'chat' | 'text_completion' | 'generate_content' | 'embeddings' | 'execute_tool';
 
@@ -15,6 +15,8 @@ export interface AiCallInfo {
   conversationId?: string;
   /** For `execute_tool`. */
   toolName?: string;
+  /** For `execute_tool`; only recorded with `captureContent`. */
+  toolArguments?: unknown;
   /** Record messages, system instructions and error messages. Default false. */
   captureContent?: boolean;
   /** Only recorded with `captureContent`. */
@@ -39,6 +41,8 @@ export interface AiResponse {
   finishReasons?: Array<string | null | undefined>;
   /** Only recorded with `captureContent`. */
   outputMessages?: AiMessage[];
+  /** What the tool of an `execute_tool` span answered; only recorded with `captureContent`. */
+  toolResult?: unknown;
 }
 
 export interface AiCall {
@@ -73,6 +77,14 @@ function errorType(error: unknown): string {
   return isText(name) && name !== 'Object' && name !== 'String' ? name : 'Error';
 }
 
+/**
+ * A call nobody ends (a stream never read, a client that works differently than
+ * expected) must not stay in the SDK for ever: past this many open calls the
+ * oldest is dropped, unexported.
+ */
+const MAX_OPEN_CALLS = 1000;
+const openCalls = new Set<Call>();
+
 export class Call implements AiCall {
   private attributes: SpanAttributes = {};
   private events: SpanEvent[] = [];
@@ -84,7 +96,20 @@ export class Call implements AiCall {
     private client: LogtideClient,
     private span: Span,
     readonly captureContent: boolean,
-  ) {}
+  ) {
+    if (openCalls.size >= MAX_OPEN_CALLS) openCalls.values().next().value?.discard();
+    openCalls.add(this);
+  }
+
+  private discard(): void {
+    openCalls.delete(this);
+    this.ended = true;
+    safe(() => {
+      // an unsampled span is removed by the SDK without being sent
+      this.span.sampled = false;
+      this.client.finishSpan(this.span.spanId);
+    });
+  }
 
   recordUsage(usage: AiUsage): void {
     safe(() => {
@@ -103,6 +128,10 @@ export class Call implements AiCall {
       if (reasons?.length) this.attributes['gen_ai.response.finish_reasons'] = reasons;
       if (this.captureContent && response.outputMessages?.length) {
         this.attributes['gen_ai.output.messages'] = messagesJson(response.outputMessages);
+      }
+      if (this.captureContent && response.toolResult !== undefined) {
+        const result = valueJson(response.toolResult);
+        if (result !== undefined) this.attributes['gen_ai.tool.call.result'] = result;
       }
     });
   }
@@ -135,6 +164,7 @@ export class Call implements AiCall {
   end(): void {
     if (this.ended) return;
     this.ended = true;
+    openCalls.delete(this);
     safe(() =>
       this.client.finishSpan(this.span.spanId, this.failed ? 'error' : 'ok', {
         extraAttributes: this.attributes,
@@ -153,7 +183,7 @@ const NOOP: AiCall = {
 };
 
 /** Where the span goes: the given scope, an external (OpenTelemetry) span, or the global scope's span. */
-function parentOf(scope: Scope | undefined) {
+export function parentOf(scope: Scope | undefined): Parent {
   const from = (s: Scope) => ({ traceId: s.traceId, parentSpanId: s.spanId, sampled: s.sampled, traceState: s.traceState });
   if (scope?.spanId) return from(scope);
   const active = getActiveSpanContext();
@@ -167,13 +197,13 @@ function parentOf(scope: Scope | undefined) {
 }
 
 /** A call on an initialised SDK, or undefined. */
-export function beginCall(info: AiCallInfo): Call | undefined {
+export function beginCall(info: AiCallInfo, parent?: Parent): Call | undefined {
   const client = hub.getClient();
   if (!client) return undefined;
 
   const operation = info.operation ?? 'chat';
   const subject = operation === 'execute_tool' ? info.toolName : info.model;
-  const conversationId = info.conversationId ?? currentConversation();
+  const conversationId = info.conversationId ?? currentContext()?.conversationId;
   const attributes: SpanAttributes = { 'gen_ai.operation.name': operation };
   if (isText(info.provider)) attributes['gen_ai.provider.name'] = info.provider;
   if (isText(info.model)) attributes['gen_ai.request.model'] = info.model;
@@ -185,14 +215,19 @@ export function beginCall(info: AiCallInfo): Call | undefined {
         attributes['gen_ai.system_instructions'] = partsJson(info.systemInstructions);
       }
       if (info.inputMessages?.length) attributes['gen_ai.input.messages'] = messagesJson(info.inputMessages);
+      if (info.toolArguments !== undefined) {
+        const args = valueJson(info.toolArguments);
+        if (args !== undefined) attributes['gen_ai.tool.call.arguments'] = args;
+      }
     });
   }
 
   const span = client.startSpan({
     name: isText(subject) ? `${operation} ${subject}` : operation,
-    kind: 'client',
+    kind: operation === 'execute_tool' ? 'internal' : 'client',
     attributes,
-    ...parentOf(info.scope),
+    // inside a tool of a client's runner, the parent is that of the runner
+    ...(parent ?? (info.scope ? undefined : currentContext()?.parent) ?? parentOf(info.scope)),
   });
   return new Call(client, span, info.captureContent === true);
 }
