@@ -70,11 +70,21 @@ A call is a child of the active OpenTelemetry span, or of the span of `scope`, o
 
 Content is off by default. With it off, a failed call records the error type and the HTTP status, never the provider's message, which can quote the prompt.
 
-With `captureContent: true` messages and system instructions are recorded in the OpenTelemetry GenAI shape. Images, audio and documents are replaced by their type and size, and links to them are left out, also inside tool results. Each attribute is kept under 10 240 characters: the oldest messages are dropped first, then long strings are shortened.
+With `captureContent: true` messages and system instructions are recorded in the OpenTelemetry GenAI shape. Images, audio and documents are replaced by their type and size, and links to them are left out, also inside tool results. That is about images, files and links given as message or tool result parts: a URL written inside ordinary text is kept, and so are tool arguments, except a value that is a whole `data:` URL. Each attribute is kept under 10 240 characters: the oldest messages are dropped first, then long strings are shortened.
 
 ## Tokens
 
 `gen_ai.usage.input_tokens` is always all input tokens, cached ones included, also for Anthropic, which counts them apart. Values the provider does not send are left out, and so are the output tokens of an Anthropic stream stopped before they were reported. When Anthropic reports `usage.iterations` (compaction, fallback, advisor), its entries are added up, also those of other models. Streaming options are never added for you: to get token counts on OpenAI chat streams pass `stream_options: { include_usage: true }`.
+
+## The Anthropic client's own tracing
+
+`@anthropic-ai/sdk` 1.x has OpenTelemetry spans of its own, on by default: as soon as your app registers a tracer provider (for example through `@logtide/opentelemetry` or the OpenTelemetry Node SDK), each call of a wrapped client is recorded twice, and its tokens count twice. Turn theirs off:
+
+```typescript
+const anthropic = wrapAnthropic(new Anthropic({ openTelemetry: false }));
+```
+
+or set `ANTHROPIC_OPEN_TELEMETRY=false`, which applies to clients created without an `openTelemetry` option. To keep their spans instead, use the client without `wrapAnthropic`. The `openai` client has no tracing of its own; if you add an OpenTelemetry instrumentation for it, pick one of the two the same way.
 
 ## Other providers and tools
 
