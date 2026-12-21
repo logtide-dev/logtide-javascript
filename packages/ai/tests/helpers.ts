@@ -59,7 +59,7 @@ export async function startFake() {
       hub.init({ apiUrl: url, apiKey: 'lp_test', service: 'ai-test', flushInterval: 60_000 });
     },
     openai: () => new OpenAI({ apiKey: 'sk-test', baseURL: `${url}/v1`, maxRetries: 0 }),
-    anthropic: () => new Anthropic({ apiKey: 'sk-test', baseURL: url, maxRetries: 0 }),
+    anthropic: () => new Anthropic({ apiKey: 'sk-test', authToken: null, baseURL: url, maxRetries: 0 }),
     /** Flush the SDK and return every span exported so far. */
     async spans(): Promise<ExportedSpan[]> {
       await hub.flush();

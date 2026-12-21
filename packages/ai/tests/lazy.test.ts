@@ -41,10 +41,10 @@ const anthropicHelpers: Record<string, { streams: boolean; make: (c: any) => () 
   'toolRunner': { streams: false, make: (c) => { const r = c.beta.messages.toolRunner({ ...claude, tools: [tool] }); return async () => await r; } },
   'toolRunner stream': { streams: true, make: (c) => { const r = c.beta.messages.toolRunner({ ...claude, stream: true, tools: [tool] }); return () => r.runUntilDone(); } },
   'toolRunner stream, iterated': { streams: true, make: (c) => { const r = c.beta.messages.toolRunner({ ...claude, stream: true, tools: [tool] }); return () => drain(r); } },
-  'thread.send()': { streams: false, make: (c) => { const t = c.beta.messages.thread(thread); return () => t.send(turn); } },
-  'thread.parse()': { streams: false, make: (c) => { const t = c.beta.messages.thread(thread); return () => t.parse(turn); } },
-  'thread.stream()': { streams: true, make: (c) => { const t = c.beta.messages.thread(thread); return () => t.stream(turn).finalMessage(); } },
-  'thread.fork().send()': { streams: false, make: (c) => { const t = c.beta.messages.thread(thread).fork(); return () => t.send(turn); } },
+  'thread.send()': { streams: false, make: (c) => { const p = c.beta.messages.thread(thread).send(turn); return () => p; } },
+  'thread.parse()': { streams: false, make: (c) => { const p = c.beta.messages.thread(thread).parse(turn); return () => p; } },
+  'thread.stream()': { streams: true, make: (c) => { const s = c.beta.messages.thread(thread).stream(turn); return () => s.finalMessage(); } },
+  'thread.fork().send()': { streams: false, make: (c) => { const p = c.beta.messages.thread(thread).fork().send(turn); return () => p; } },
   'thread.toolRunner': { streams: false, make: (c) => { const r = c.beta.messages.thread({ ...thread, messages: hi, tools: [tool] }).toolRunner(); return async () => await r; } },
   'thread.toolRunner stream': { streams: true, make: (c) => { const r = c.beta.messages.thread({ ...thread, messages: hi, tools: [tool] }).toolRunner({ stream: true }); return () => r.runUntilDone(); } },
 };
@@ -148,13 +148,36 @@ describe('A15 Anthropic lazy helpers', () => {
     expect(spans.map((s) => s.status.code)).toEqual([1, 1, 1, 1]);
   });
 
-  it('the send that happens in a conversation wins over the one the thread was made in', async () => {
+  it('A17 objects the application keeps never carry an old conversation or parent', async () => {
     anthropicTalks(false);
-    const client = wrapAnthropic(fake.anthropic());
-    const t = withConversation('made', () => client.beta.messages.thread(thread));
-    await t.send(turn);
-    await withConversation('sent', () => t.send(turn));
-    expect((await spansPerRequest()).map((s) => s.attrs['gen_ai.conversation.id'])).toEqual(['made', 'sent']);
+    const sdk = hub.getClient()!;
+    const scope = sdk.createScope();
+    const client = wrapAnthropic(fake.anthropic(), { scope });
+    // everything is made, and used once, inside a first request
+    const kept = await withConversation('old', () =>
+      sdk.withSpan('request', scope, async () => {
+        const beta = client.beta.messages;
+        const t = beta.thread(thread);
+        await t.send(turn);
+        await beta.create(claude);
+        await beta.stream(claude).done();
+        return { beta, t, send: t.send, stream: beta.stream, fork: t.fork() };
+      }),
+    );
+    await fake.spans();
+    fake.reset();
+    await kept.t.send(turn);
+    await kept.fork.send(turn);
+    await kept.t.stream(turn).done();
+    await kept.beta.create(claude);
+    await kept.beta.stream(claude).done();
+    await kept.beta.toolRunner({ ...claude, tools: [] });
+    const spans = await spansPerRequest();
+    expect(spans.map((s) => s.attrs['gen_ai.conversation.id'])).toEqual(Array(6).fill(undefined));
+    expect(spans.map((s) => s.parentSpanId)).toEqual(Array(6).fill(undefined));
+    fake.reset();
+    await withConversation('new', () => kept.t.send(turn));
+    expect((await spansPerRequest())[0].attrs['gen_ai.conversation.id']).toBe('new');
   });
 
   it('a client whose internals changed: the call is unaffected and no span stays open', async () => {
