@@ -133,7 +133,7 @@ describe('A07 cached tokens', () => {
 
   it('Anthropic: input includes cache read and cache creation, plain and streamed', async () => {
     const cached = { input_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
-    const expected = { input_tokens: 125, output_tokens: 3, 'cache_read.input_tokens': 100, 'cache_creation.input_tokens': 20 };
+    const expected = { input_tokens: 125, output_tokens: 3, 'cache_read.input_tokens': 100, 'cache_write.input_tokens': 20 };
     const client = wrapAnthropic(fake.anthropic());
     fake.reply((_b, res) => json(res, message({ usage: { ...cached, output_tokens: 3 } })));
     await client.messages.create({ model: 'claude-x', max_tokens: 9, messages: hi });
@@ -152,7 +152,7 @@ describe('A07 cached tokens', () => {
   it('OpenAI: input already includes the cache, nothing is added', async () => {
     const client = wrapOpenAI(fake.openai());
     const details = { cached_tokens: 100, cache_write_tokens: 20 };
-    const expected = { input_tokens: 125, output_tokens: 3, 'cache_read.input_tokens': 100, 'cache_creation.input_tokens': 20 };
+    const expected = { input_tokens: 125, output_tokens: 3, 'cache_read.input_tokens': 100, 'cache_write.input_tokens': 20 };
     fake.reply((_b, res) => json(res, chatCompletion({ usage: { prompt_tokens: 125, completion_tokens: 3, prompt_tokens_details: details } })));
     await client.chat.completions.create({ model: 'gpt-4o', messages: hi });
     expect(await usage()).toEqual(expected);
@@ -385,7 +385,7 @@ describe('usage and contract details', () => {
       'gen_ai.usage.input_tokens': 210,
       'gen_ai.usage.output_tokens': 45,
       'gen_ai.usage.cache_read.input_tokens': 5,
-      'gen_ai.usage.cache_creation.input_tokens': 2,
+      'gen_ai.usage.cache_write.input_tokens': 2,
     };
     const client = wrapAnthropic(fake.anthropic());
     fake.reply((_b, res) => json(res, message({ usage })));
@@ -457,5 +457,70 @@ describe('usage and contract details', () => {
     const all = fake.exports.join('');
     expect(all).not.toContain('QUJDQUJD');
     expect(all).not.toContain('token=abc');
+  });
+});
+
+describe('links in text stay, links and files given as parts do not', () => {
+  const LINK = 'https://example.com/page?q=1';
+  const data = 'QUJD'.repeat(20);
+  const dataUrl = `data:image/png;base64,${data}`;
+
+  it('a URL written inside ordinary text is kept', async () => {
+    const text = `read ${LINK} and data:text/plain;base64,AAAA please`;
+    fake.reply((_b, res) => json(res, message({ content: [{ type: 'text', text }] })));
+    await wrapAnthropic(fake.anthropic(), { captureContent: true }).messages.create({
+      model: 'claude-x',
+      max_tokens: 9,
+      system: text,
+      messages: [{ role: 'user', content: [{ type: 'text', text }, { type: 'tool_result', tool_use_id: 't', content: text }] }],
+    });
+    const call = startAiCall({ operation: 'execute_tool', toolName: 'f', captureContent: true, toolArguments: { type: 'url', url: LINK } });
+    call.recordResponse({ toolResult: { url: LINK, note: text } });
+    call.end();
+    const [claude, tool] = await fake.spans();
+    expect(inputs(claude)[0].parts).toEqual([
+      { type: 'text', content: text },
+      { type: 'tool_call_response', id: 't', response: text },
+    ]);
+    expect(outputs(claude)[0].parts).toEqual([{ type: 'text', content: text }]);
+    expect(JSON.parse(claude.attrs['gen_ai.system_instructions'])).toEqual([{ type: 'text', content: text }]);
+    // arguments are data of the tool, not parts
+    expect(JSON.parse(tool.attrs['gen_ai.tool.call.arguments'])).toEqual({ type: 'url', url: LINK });
+    expect(JSON.parse(tool.attrs['gen_ai.tool.call.result'])).toEqual({ url: LINK, note: text });
+  });
+
+  it('parts of any spelling lose their URL and bytes, at any depth', async () => {
+    const parts = [
+      { type: 'uri', modality: 'image', uri: LINK },
+      { type: 'uri', modality: 'image', uri: dataUrl },
+      { type: 'image_url', image_url: { url: LINK } },
+      { type: 'image_url', image_url: { url: dataUrl } },
+      { type: 'input_image', image_url: dataUrl },
+      { type: 'input_file', file_url: LINK },
+      { type: 'file', file: { file_data: dataUrl, filename: 'secret.png' } },
+      { type: 'image', source: { type: 'url', url: LINK } },
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } },
+      { type: 'resource_link', uri: LINK, name: 'x' },
+      { type: 'tool_call_response', id: '2', response: [{ deeper: { type: 'image_url', image_url: { url: LINK } } }, dataUrl] },
+    ];
+    const call = startAiCall({
+      captureContent: true,
+      inputMessages: [{ role: 'tool', parts: [{ type: 'tool_call_response', id: '1', response: parts }] }],
+    });
+    call.end();
+    const direct = startAiCall({ captureContent: true, inputMessages: [{ role: 'user', parts: parts as any }] });
+    direct.end();
+    const tool = startAiCall({ operation: 'execute_tool', toolName: 'f', captureContent: true });
+    tool.recordResponse({ toolResult: parts });
+    tool.end();
+    const spans = await fake.spans();
+    const all = fake.exports.join('');
+    expect(all).not.toContain('example.com');
+    expect(all).not.toContain('QUJDQUJD');
+    expect(all).not.toContain('secret.png');
+    expect(inputs(spans[1])[0].parts.slice(3, 5)).toEqual([
+      { type: 'image_url', mime_type: 'image/png', size: 60 },
+      { type: 'input_image', mime_type: 'image/png', size: 60 },
+    ]);
   });
 });
