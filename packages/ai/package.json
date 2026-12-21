@@ -1,6 +1,6 @@
 {
   "name": "@logtide/ai",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "description": "LogTide SDK helpers for AI calls: record OpenAI, Anthropic and other model calls as spans",
   "type": "module",
   "main": "./dist/index.cjs",

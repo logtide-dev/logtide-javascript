@@ -1,7 +1,7 @@
 {
   "name": "@logtide/nextjs",
-  "version": "0.14.2",
-  "description": "LogTide SDK integration for Next.js \u00e2\u20ac\u201d auto error capture, request tracing, and performance spans",
+  "version": "0.15.0",
+  "description": "LogTide SDK integration for Next.js â€” auto error capture, request tracing, and performance spans",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
