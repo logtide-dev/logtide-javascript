@@ -60,24 +60,70 @@ export function urlPart(modality: string, url: unknown): AiPart {
   return { type: 'uri', modality };
 }
 
+/** `type` values of parts that stand for an image, a file or a link, in any spelling. */
+const FILE_PARTS = new Set([
+  'blob', 'uri', 'url', 'base64', 'file', 'image', 'document', 'audio', 'video',
+  'image_url', 'input_image', 'input_file', 'input_audio', 'resource', 'resource_link',
+]);
+/** Where such a part carries its bytes or its link. */
+const BYTES = ['data', 'file_data', 'content', 'blob'];
+const LINKS = ['uri', 'url', 'file_url', 'image_url', 'file_uri', 'file_id', 'source', 'file', 'input_audio', 'resource'];
+const WHOLE_DATA_URL = /^data:[^,\s]*;base64,[\w+/=-]*$/;
+
+/** The part reduced to what it is and how big, or undefined when it carries no file or link. */
+function filePart(part: Record<string, unknown>): AiPart | undefined {
+  if (typeof part.type !== 'string' || !FILE_PARTS.has(part.type)) return undefined;
+  if (![...BYTES, ...LINKS].some((key) => part[key] !== undefined)) return undefined;
+  // the bytes may sit one level down: `source`, `file`, `image_url`, ...
+  const holders = [part, ...LINKS.map((key) => part[key])].filter(
+    (v): v is Record<string, unknown> => !!v && typeof v === 'object',
+  );
+  let mimeType: unknown;
+  let size: number | undefined;
+  for (const holder of holders) {
+    mimeType ??= holder.mime_type ?? holder.media_type ?? holder.mimeType;
+    for (const value of [...BYTES, 'url', 'image_url'].map((key) => holder[key])) {
+      if (size !== undefined || typeof value !== 'string') continue;
+      if (value.startsWith('data:')) {
+        const blob = urlPart('file', value);
+        mimeType ??= blob.mime_type;
+        size = blob.size as number | undefined;
+      } else if (holder.url !== value && holder.image_url !== value) {
+        // the `data` of a text source is the text itself, not base64
+        size = holder.type === 'text' ? new TextEncoder().encode(value).length : (blobPart('file', undefined, value).size as number);
+      }
+    }
+  }
+  if (typeof part.image_url === 'string' && part.image_url.startsWith('data:')) {
+    const blob = urlPart('image', part.image_url);
+    mimeType ??= blob.mime_type;
+    size ??= blob.size as number | undefined;
+  }
+  return {
+    type: part.type,
+    ...(typeof part.modality === 'string' ? { modality: part.modality } : {}),
+    ...(typeof mimeType === 'string' ? { mime_type: mimeType } : {}),
+    ...(typeof part.size === 'number' ? { size: part.size } : size !== undefined ? { size } : {}),
+  };
+}
+
 /**
  * Content written by hand, or returned by a tool, may still carry file bytes or
- * links at any depth.
+ * links at any depth. A URL inside ordinary text stays. With `parts` false (the
+ * arguments of a tool) only values that are a whole `data:` URL are replaced.
  */
-function scrub(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return value.startsWith('data:') && value.includes(';base64,') ? urlPart('file', value) : value;
-  }
-  if (Array.isArray(value)) return value.map(scrub);
+function scrub(value: unknown, parts = true): unknown {
+  if (typeof value === 'string') return WHOLE_DATA_URL.test(value) ? urlPart('file', value) : value;
+  if (Array.isArray(value)) return value.map((v) => scrub(v, parts));
   if (!value || typeof value !== 'object') return value;
   if (ArrayBuffer.isView(value)) return { type: 'blob', modality: 'file', size: value.byteLength };
   const object = value as Record<string, unknown>;
-  if (typeof object.toJSON === 'function') return scrub(object.toJSON());
-  if (object.type === 'blob' && 'content' in object) {
-    return blobPart(String(object.modality), object.mime_type, object.content);
-  }
-  const entries = Object.entries(object).filter(([key]) => !(object.type === 'uri' && key === 'uri'));
-  return Object.fromEntries(entries.map(([key, v]) => [key, scrub(v)]));
+  if (typeof object.toJSON === 'function') return scrub(object.toJSON(), parts);
+  const reduced = parts ? filePart(object) : undefined;
+  if (reduced) return reduced;
+  return Object.fromEntries(
+    Object.entries(object).map(([key, v]) => [key, scrub(v, parts && key !== 'arguments')]),
+  );
 }
 
 const CUT = '…[truncated]';
@@ -137,8 +183,8 @@ export function clampText(value: string): string {
 }
 
 /** Tool arguments or a tool result: text as it is, anything else as JSON. */
-export function valueJson(input: unknown): string | undefined {
-  const value = scrub(parseArguments(input));
+export function valueJson(input: unknown, kind: 'arguments' | 'result'): string | undefined {
+  const value = scrub(parseArguments(input), kind === 'result');
   if (typeof value === 'string') return clampText(value);
   const json: string | undefined = JSON.stringify(value);
   if (json === undefined || json.length <= MAX_CONTENT_LENGTH) return json;
