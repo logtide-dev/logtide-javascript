@@ -15,7 +15,7 @@ export interface AiMessage {
   finish_reason?: string;
 }
 
-/** Longest content attribute, in characters (the SDK spec's 10 KiB per field). */
+/** Longest content attribute, in characters: the 10 KiB per field the SDKs allow. */
 export const MAX_CONTENT_LENGTH = 10_240;
 
 export function textPart(content: unknown): AiPart[] {

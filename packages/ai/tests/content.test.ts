@@ -53,7 +53,7 @@ describe('A06 tool calls', () => {
     const runner = wrapOpenAI(fake.openai(), { captureContent: true }).chat.completions.runTools({
       model: 'gpt-4o',
       messages: hi,
-      tools: [{ type: 'function', function: { name: 'get_order', parameters: { type: 'object', properties: {} }, parse: JSON.parse, function: async () => 'shipped' } }],
+      tools: [{ type: 'function', function: { name: 'get_order', description: 'Order status', parameters: { type: 'object', properties: {} }, parse: JSON.parse, function: async () => 'shipped' } }],
     });
     expect(await runner.finalContent()).toBe('Hello');
     const spans = await fake.spans();
