@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`@logtide/ai`**, a new package that records calls to language models as spans, so LogTide shows them as conversations with their tokens.
-- **`wrapOpenAI()` and `wrapAnthropic()`** return a client that behaves like the original and records OpenAI chat completions, responses and embeddings, and Anthropic messages (stable and beta), including the clients' `parse`, `stream`, `runTools` and `toolRunner` helpers. Results, errors and streams reach your code as before, and nothing is added to your requests. `openai` and `@anthropic-ai/sdk` are optional peer dependencies.
+- **`wrapOpenAI()` and `wrapAnthropic()`** return a client that behaves like the original and records OpenAI chat completions, responses and embeddings, and Anthropic messages (stable and beta), including the clients' `parse`, `stream`, `runTools`, `toolRunner` and `thread` helpers. Streams, runners and threads keep the conversation and parent span of the moment you called them. Results, errors and streams reach your code as before, and nothing is added to your requests. `openai` and `@anthropic-ai/sdk` are optional peer dependencies.
 - **`startAiCall()`** records a call to any other provider, or a tool your code runs, and **`withConversation(id, fn)`** puts a conversation id on every call made inside `fn`.
 - **Content capture is off by default**: no prompts, answers, tool arguments or provider error messages leave the process unless `captureContent` is true. With it on, images and files are replaced by their type and size, and each attribute stays under 10 240 characters.
 

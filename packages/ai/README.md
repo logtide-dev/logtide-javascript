@@ -48,7 +48,9 @@ The wrapped client behaves like the original one, which is left untouched: same 
 Recorded calls:
 
 - OpenAI: `chat.completions.create` (also through `parse`, `stream` and `runTools`), `responses.create` (also through `parse` and `stream`), `embeddings.create`
-- Anthropic: `messages.create` (also through `parse` and `stream`) and the same under `beta.messages` (also `toolRunner`)
+- Anthropic: `messages.create` (also through `parse` and `stream`) and the same under `beta.messages` (also `toolRunner` and `thread`)
+
+Streams, tool runners and threads often send their requests later. They keep the conversation and the parent span that were current when you called them.
 
 ## Options
 
@@ -56,6 +58,7 @@ Recorded calls:
 wrapOpenAI(client, {
   captureContent: false, // default: no prompts, answers, tool arguments or error messages
   conversationId: 'abc', // for every call of this client; withConversation() wins over it
+                         // without either, the `conversation` of a Responses request is used
   provider: 'groq',      // for OpenAI or Anthropic compatible providers
   scope: req.logtideScope, // parent span, when you use a LogTide server integration
 });
@@ -67,11 +70,11 @@ A call is a child of the active OpenTelemetry span, or of the span of `scope`, o
 
 Content is off by default. With it off, a failed call records the error type and the HTTP status, never the provider's message, which can quote the prompt.
 
-With `captureContent: true` messages and system instructions are recorded in the OpenTelemetry GenAI shape. Images, audio and documents are replaced by their type and size, and links to them are left out. Each attribute is kept under 10 240 characters: the oldest messages are dropped first, then long strings are shortened.
+With `captureContent: true` messages and system instructions are recorded in the OpenTelemetry GenAI shape. Images, audio and documents are replaced by their type and size, and links to them are left out, also inside tool results. Each attribute is kept under 10 240 characters: the oldest messages are dropped first, then long strings are shortened.
 
 ## Tokens
 
-`gen_ai.usage.input_tokens` is always all input tokens, cached ones included, also for Anthropic, which counts them apart. Values the provider does not send are left out. Streaming options are never added for you: to get token counts on OpenAI chat streams pass `stream_options: { include_usage: true }`.
+`gen_ai.usage.input_tokens` is always all input tokens, cached ones included, also for Anthropic, which counts them apart. Values the provider does not send are left out, and so are the output tokens of an Anthropic stream stopped before they were reported. When Anthropic reports `usage.iterations` (compaction, fallback, advisor), its entries are added up, also those of other models. Streaming options are never added for you: to get token counts on OpenAI chat streams pass `stream_options: { include_usage: true }`.
 
 ## Other providers and tools
 
@@ -91,7 +94,9 @@ try {
 }
 
 // a tool your code runs for the model
-const tool = startAiCall({ operation: 'execute_tool', toolName: 'get_order' });
+const tool = startAiCall({ operation: 'execute_tool', toolName: 'get_order', toolArguments: args, captureContent: true });
+tool.recordResponse({ toolResult: await getOrder(args) });
+tool.end();
 ```
 
 `inputTokens` must include cached tokens. With `captureContent: true` you can pass `inputMessages` and `systemInstructions`, and `outputMessages` to `recordResponse`.
@@ -100,6 +105,8 @@ const tool = startAiCall({ operation: 'execute_tool', toolName: 'get_order' });
 
 - A stream span ends when the stream is read to the end, fails, is left with `break`, or its controller is aborted. A stream that is never read and never aborted records nothing.
 - A call whose promise is never awaited records nothing.
+- `asResponse()` hands you the raw body, so the span has no usage or response details, also if you then `await` the same promise. Use `withResponse()` to get both.
+- At most 1000 calls can be open at once. Past that the oldest one is dropped without being exported, so calls that are never finished cannot pile up.
 - Not recorded: the legacy `completions` endpoint, the Assistants and Realtime APIs, batches, and reading back a background response.
 
 ## License
