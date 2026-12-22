@@ -3,6 +3,7 @@ import type { DSN } from '@logtide/types';
 import { SDK_VERSION } from '../version';
 import { msToUnixNano } from '../utils/clock';
 import { withoutTracing } from '../active-span';
+import { HttpError, parseRetryAfterMs, requestTimeout } from '../utils/http-error';
 
 type OtlpValue =
   | { stringValue: string }
@@ -225,13 +226,17 @@ export class OtlpHttpTransport implements Transport {
           'X-API-Key': this.dsn.apiKey,
         },
         body,
-        ...(keepalive ? { keepalive: true } : {}),
+        ...(keepalive ? { keepalive: true } : requestTimeout()),
       }),
     );
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`OTLP trace export failed: HTTP ${response.status}: ${text}`);
+      throw new HttpError(
+        response.status,
+        `OTLP trace export failed: HTTP ${response.status}: ${text}`,
+        parseRetryAfterMs(response.headers?.get('Retry-After') ?? null),
+      );
     }
   }
 

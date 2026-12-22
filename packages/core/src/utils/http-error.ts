@@ -21,6 +21,13 @@ export class HttpError extends Error {
 }
 
 /** Parse a Retry-After header value (delta-seconds form) to milliseconds. */
+/** A request must not hang for ever: one is in flight at a time. */
+export function requestTimeout(ms = 30_000): { signal?: AbortSignal } {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? { signal: AbortSignal.timeout(ms) }
+    : {};
+}
+
 export function parseRetryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
   const seconds = Number(header);
