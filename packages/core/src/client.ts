@@ -488,11 +488,30 @@ export class LogtideClient implements IClient {
     await this.transport.flush();
   }
 
-  async close(): Promise<void> {
+  private removeIntegrations(): void {
     for (const integration of this.integrations) {
       integration.teardown?.();
     }
     this.integrations = [];
+  }
+
+  /**
+   * A newer client for the same target has taken this one's place (hot reload):
+   * remove the hooks and send what is waiting. It is not destroyed, because
+   * another bundled copy of the SDK may still be logging through it; idle, it
+   * holds no timer.
+   */
+  retire(): void {
+    try {
+      this.removeIntegrations();
+      this.flush().catch(() => {});
+    } catch {
+      // the new client must start whatever happens to the old one
+    }
+  }
+
+  async close(): Promise<void> {
+    this.removeIntegrations();
     await this.flush();
     if ('destroy' in this.transport && typeof this.transport.destroy === 'function') {
       this.transport.destroy();

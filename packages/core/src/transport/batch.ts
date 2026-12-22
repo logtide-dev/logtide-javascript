@@ -38,7 +38,11 @@ const OTLP_GROWTH = 2.5;
 export class BatchTransport implements Transport {
   private logs: SendQueue<InternalLogEntry>;
   private spans: SendQueue<Span>;
+  /** Runs only while something is waiting: an idle client holds nothing open. */
   private timer: ReturnType<typeof setInterval> | null = null;
+  private lastTick = 0;
+  private interval: number;
+  private destroyed = false;
   private flushTimeoutMs: number;
 
   constructor(options: BatchTransportOptions) {
@@ -67,24 +71,46 @@ export class BatchTransport implements Transport {
       notices,
     );
 
-    const interval = options.flushInterval ?? 5000;
+    this.interval = options.flushInterval ?? 5000;
+  }
+
+  private arm(): void {
+    if (this.destroyed) return;
+    // a runtime can drop a timer without a word: judge by when it last fired
+    if (this.timer && Date.now() - this.lastTick <= 2 * this.interval) return;
+    this.disarm();
+    this.lastTick = Date.now();
     try {
-      this.timer = setInterval(() => {
-        void this.logs.kick();
-        void this.spans.kick();
-      }, interval);
+      this.timer = setInterval(() => this.tick(), this.interval);
     } catch {
       // some edge runtimes refuse timers outside a request: full batches and flush() still send
     }
   }
 
+  private disarm(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private tick(): void {
+    this.lastTick = Date.now();
+    if (this.logs.idle && this.spans.idle) {
+      this.disarm();
+      return;
+    }
+    void this.logs.kick();
+    void this.spans.kick();
+  }
+
   async sendLogs(logs: InternalLogEntry[]): Promise<void> {
     this.logs.push(logs);
+    this.arm();
     if (this.logs.full) await this.logs.kick();
   }
 
   async sendSpans(spans: Span[]): Promise<void> {
     this.spans.push(spans);
+    this.arm();
     if (this.spans.full) await this.spans.kick();
   }
 
@@ -106,12 +132,14 @@ export class BatchTransport implements Transport {
   /** Take back drained logs, ahead of anything captured since. */
   keepUnsentLogs(logs: InternalLogEntry[]): void {
     this.logs.push(logs);
+    this.arm();
     void this.logs.kick();
   }
 
   /** The same for spans. */
   keepUnsentSpans(spans: Span[]): void {
     this.spans.push(spans);
+    this.arm();
     void this.spans.kick();
   }
 
@@ -139,10 +167,8 @@ export class BatchTransport implements Transport {
   }
 
   destroy(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.destroyed = true;
+    this.disarm();
     this.logs.destroy();
     this.spans.destroy();
   }

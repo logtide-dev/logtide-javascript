@@ -138,6 +138,11 @@ export class SendQueue<T> {
     this.trim();
   }
 
+  /** Nothing waiting and nothing under way. */
+  get idle(): boolean {
+    return this.count === 0 && !this.inflight;
+  }
+
   /** True while the last requests have failed. */
   get failing(): boolean {
     return this.failures > 0;
