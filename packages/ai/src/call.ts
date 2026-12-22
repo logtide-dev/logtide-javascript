@@ -230,9 +230,8 @@ export function parentOf(scope: Scope | undefined): Parent {
   if (active) {
     return { traceId: active.traceId, parentSpanId: active.spanId, sampled: active.sampled !== false, traceState: active.traceState };
   }
-  if (scope) return from(scope);
   const global = hub.getScope();
-  // without a span the global scope's trace id would put every call of the process in one trace
+  // without a span of the caller each call is a trace of its own
   return global.spanId ? from(global) : {};
 }
 
