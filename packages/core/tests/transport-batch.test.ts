@@ -117,6 +117,7 @@ describe('BatchTransport', () => {
 
     inner.shouldFail = true;
     await batch.sendLogs([makeLog('a'), makeLog('b')]);
+    await batch.flush();
 
     // Should have attempted 2 times (1 initial + 1 retry)
     expect(inner.callCount).toBe(2);
@@ -139,8 +140,8 @@ describe('BatchTransport', () => {
     await batch.sendLogs([makeLog('a'), makeLog('b'), makeLog('c')]);
     await batch.flush();
 
-    // Only first 2 should be sent (maxBufferSize = 2)
-    expect(inner.sentLogs[0]).toHaveLength(2);
+    // The newest 2 are kept (maxBufferSize = 2)
+    expect(inner.sentLogs[0].map((l) => l.message)).toEqual(['b', 'c']);
 
     batch.destroy();
   });
