@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import { BatchTransport, LogtideHttpTransport } from '@logtide/core';
 
 // ==================== Types ====================
@@ -202,13 +203,15 @@ function parseNodeStackTrace(stack: string | undefined): StructuredStackFrame[] 
     }
   }
 
-  return frames;
+  // outermost call first
+  return frames.reverse().slice(0, 100);
 }
 
 /**
  * Serialize an error into the StructuredException format
  */
-export function serializeError(error: unknown): StructuredException {
+export function serializeError(error: unknown, seen = new Set<unknown>()): StructuredException {
+  seen.add(error);
   if (error instanceof Error) {
     const result: StructuredException = {
       type: error.name,
@@ -219,8 +222,8 @@ export function serializeError(error: unknown): StructuredException {
     };
 
     // Handle error.cause (Node.js 16.9+)
-    if (error.cause) {
-      result.cause = serializeError(error.cause);
+    if (error.cause && !seen.has(error.cause) && seen.size <= 10) {
+      result.cause = serializeError(error.cause, seen);
     }
 
     // Extract additional error properties as metadata
@@ -290,6 +293,8 @@ export class LogTideClient {
 
   // Context tracking
   private currentTraceId: string | null = null;
+  /** The trace of the request being served: it must not stick to the rest of the process. */
+  private requests = new AsyncLocalStorage<{ traceId: string | null }>();
 
   // Console interception
   private consoleInterceptOptions: ConsoleInterceptOptions | null = null;
@@ -349,27 +354,32 @@ export class LogTideClient {
    * Set trace ID for subsequent logs
    */
   setTraceId(traceId: string | null) {
-    this.currentTraceId = traceId;
+    const request = this.requests.getStore();
+    if (request) request.traceId = traceId;
+    else this.currentTraceId = traceId;
   }
 
   /**
    * Get current trace ID
    */
   getTraceId(): string | null {
-    return this.currentTraceId;
+    const request = this.requests.getStore();
+    return request ? request.traceId : this.currentTraceId;
   }
 
   /**
    * Execute function with a specific trace ID context
    */
   withTraceId<T>(traceId: string, fn: () => T): T {
-    const previousTraceId = this.currentTraceId;
-    this.currentTraceId = traceId;
-    try {
-      return fn();
-    } finally {
-      this.currentTraceId = previousTraceId;
-    }
+    return this.requests.run({ traceId }, fn);
+  }
+
+  /**
+   * Run one request's work with its own trace ID, as the middlewares do:
+   * `setTraceId` inside it changes this request only.
+   */
+  runInRequest<T>(request: { traceId: string | null }, fn: () => T): T {
+    return this.requests.run(request, fn);
   }
 
   /**
@@ -666,7 +676,7 @@ export class LogTideClient {
 
   log(entry: LogEntry) {
     // Determine trace_id: use entry's trace_id, current context, or auto-generate if enabled
-    const traceId = entry.trace_id || this.currentTraceId || (this.autoTraceId ? randomUUID() : undefined);
+    const traceId = entry.trace_id || this.getTraceId() || (this.autoTraceId ? randomUUID() : undefined);
 
     // Merge and process metadata (applies truncation, exclusion, base64 removal)
     const mergedMetadata = {

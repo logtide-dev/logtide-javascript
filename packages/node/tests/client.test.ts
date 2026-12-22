@@ -437,9 +437,10 @@ describe('LogTideClient', () => {
 
       const serialized = serializeError(error);
 
+      // outermost call first
       expect(serialized.stacktrace).toEqual([
-        { function: 'handleRequest', file: '/app/src/api.ts', line: 42, column: 15 },
         { function: 'processRequest', file: '/app/src/server.ts', line: 128, column: 10 },
+        { function: 'handleRequest', file: '/app/src/api.ts', line: 42, column: 15 },
       ]);
     });
 
