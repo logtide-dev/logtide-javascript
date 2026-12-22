@@ -102,7 +102,8 @@ describe('a server that goes away and comes back', () => {
     await wait(300); // long enough for the breaker to open
     logs(client, 1500, 3500);
     server.up();
-    await until(() => server.logBatches.flat().length >= 3500);
+    // the client counts them a moment after the server has them
+    await until(() => client.getMetrics().logsSent >= 3500);
     expect(server.logBatches.flat()).toEqual(expected(0, 3500));
     expect(Math.max(...server.logBatches.map((b) => b.length))).toBeLessThanOrEqual(1000);
     expect(server.concurrent).toBe(1);
@@ -125,7 +126,7 @@ describe('a server that goes away and comes back', () => {
     for (let i = 0; i < 2500; i++) client.finishSpan(client.startSpan({ name: `s${i}` }).spanId);
     await wait(200);
     server.up();
-    await until(() => server.spanBatches.flat().length >= 2500);
+    await until(() => client.getMetrics().spansSent >= 2500);
     expect(server.spanBatches.flat()).toEqual(expected(0, 2500).map((m) => `s${m.slice(1)}`));
     expect(Math.max(...server.spanBatches.map((b) => b.length))).toBeLessThanOrEqual(1000);
     expect(client.getMetrics()).toMatchObject({ spansSent: 2500, spansDropped: 0 });
