@@ -62,7 +62,8 @@ export { parseDSN, resolveDSN } from './dsn';
 // Transports
 export { LogtideHttpTransport } from './transport/logtide-http';
 export { OtlpHttpTransport, toOtlpTracePayload } from './transport/otlp-http';
-export { BatchTransport, type BatchTransportOptions } from './transport/batch';
+export { BatchTransport, type BatchTransportOptions, type BatchStats } from './transport/batch';
+export type { LogtideMetrics } from './metrics';
 
 // Utils
 export { serializeError, type StructuredException, type StructuredStackFrame } from './utils/error-serializer';

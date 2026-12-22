@@ -26,6 +26,7 @@ import { detectHostname } from './utils/hostname';
 import { LogtideHttpTransport } from './transport/logtide-http';
 import { OtlpHttpTransport } from './transport/otlp-http';
 import { BatchTransport } from './transport/batch';
+import type { LogtideMetrics } from './metrics';
 
 /**
  * Composite transport that sends logs via LogTide HTTP and spans via OTLP.
@@ -43,6 +44,9 @@ class DefaultTransport implements Transport {
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
+      maxBufferBytes: options.maxBufferBytes,
+      maxBatchBytes: options.maxBatchBytes,
+      flushTimeoutMs: options.flushTimeoutMs,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -60,6 +64,9 @@ class DefaultTransport implements Transport {
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
+      maxBufferBytes: options.maxBufferBytes,
+      maxBatchBytes: options.maxBatchBytes,
+      flushTimeoutMs: options.flushTimeoutMs,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -78,6 +85,20 @@ class DefaultTransport implements Transport {
 
   async flush(): Promise<void> {
     await Promise.all([this.logTransport.flush(), this.spanTransport.flush()]);
+  }
+
+  getMetrics(): LogtideMetrics {
+    const { logs } = this.logTransport.getStats();
+    const { spans } = this.spanTransport.getStats();
+    return {
+      logsSent: logs.sent,
+      logsDropped: logs.dropped,
+      spansSent: spans.sent,
+      spansDropped: spans.dropped,
+      errors: logs.errors + spans.errors,
+      retries: logs.retries + spans.retries,
+      circuitBreakerTrips: logs.circuitBreakerTrips + spans.circuitBreakerTrips,
+    };
   }
 
   drainPendingLogs(): InternalLogEntry[] {
@@ -102,6 +123,8 @@ class DefaultTransport implements Transport {
 export class LogtideClient implements IClient {
   private options: ClientOptions;
   private transport: Transport & { destroy?: () => void };
+  /** The built-in transport, under any wrapper; absent with a custom one. */
+  private builtIn?: DefaultTransport;
   private spanManager = new SpanManager();
   private globalBreadcrumbs: BreadcrumbBuffer;
   private integrations: Integration[] = [];
@@ -117,7 +140,7 @@ export class LogtideClient implements IClient {
     if (options.transport) {
       transport = options.transport;
     } else {
-      transport = new DefaultTransport(options);
+      transport = this.builtIn = new DefaultTransport(options);
     }
     if (options.transportWrapper) {
       transport = options.transportWrapper(transport) as Transport & { destroy?: () => void };
@@ -402,6 +425,24 @@ export class LogtideClient implements IClient {
   }
 
   // ─── Lifecycle ────────────────────────────────────────
+
+  /**
+   * What has been delivered and lost since the start. All zeros with a custom
+   * `transport`, which keeps its own count.
+   */
+  getMetrics(): LogtideMetrics {
+    return (
+      this.builtIn?.getMetrics() ?? {
+        logsSent: 0,
+        logsDropped: 0,
+        spansSent: 0,
+        spansDropped: 0,
+        errors: 0,
+        retries: 0,
+        circuitBreakerTrips: 0,
+      }
+    );
+  }
 
   async flush(): Promise<void> {
     await this.transport.flush();

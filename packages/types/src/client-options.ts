@@ -29,15 +29,21 @@ export interface ClientOptions {
   batchSize?: number;
   /** Flush interval in ms (default: 5000) */
   flushInterval?: number;
-  /** Max buffer size before dropping (default: 10000) */
+  /** Most bytes of JSON held while they cannot be sent; the oldest are dropped (default: 16 MiB) */
+  maxBufferBytes?: number;
+  /** Most bytes of JSON in one request (default: 5 MiB) */
+  maxBatchBytes?: number;
+  /** Longest `flush()` and `close()` wait for the server (default: 10000 ms) */
+  flushTimeoutMs?: number;
+  /** Most entries held while they cannot be sent; the oldest are dropped (default: 20000) */
   maxBufferSize?: number;
-  /** Max retry attempts (default: 3) */
+  /** Attempts to send a batch again before dropping it (default: 30, about five minutes) */
   maxRetries?: number;
   /** Retry delay base in ms (default: 1000) */
   retryDelayMs?: number;
   /** Circuit breaker failure threshold (default: 5) */
   circuitBreakerThreshold?: number;
-  /** Circuit breaker reset time in ms (default: 30000) */
+  /** Circuit breaker reset time in ms (default: 10000) */
   circuitBreakerResetMs?: number;
   /** Enable debug logging (default: false) */
   debug?: boolean;

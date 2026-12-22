@@ -1,83 +1,81 @@
 import type { InternalLogEntry, Span, Transport } from '@logtide/types';
-import { CircuitBreaker } from '../utils/circuit-breaker';
-import { HttpError } from '../utils/http-error';
+import { SendQueue, type QueueOptions, type QueueStats } from './queue';
 
 export interface BatchTransportOptions {
   /** Underlying transport to delegate to */
   inner: Transport;
-  /** Batch size before auto-flush (default: 100) */
+  /** Batch size before auto-flush (default: 100, at most 1000) */
   batchSize?: number;
   /** Flush interval in ms (default: 5000) */
   flushInterval?: number;
-  /** Max buffer size before dropping (default: 10000) */
+  /** Most entries held while they cannot be sent; the oldest are dropped (default: 20000) */
   maxBufferSize?: number;
-  /** Max retries per flush (default: 3) */
+  /** Most bytes of JSON held, with the same rule (default: 16 MiB) */
+  maxBufferBytes?: number;
+  /** Most bytes of JSON in one request (default: 5 MiB) */
+  maxBatchBytes?: number;
+  /** Attempts to send a batch again before dropping it (default: 30, about five minutes) */
   maxRetries?: number;
-  /** Base retry delay in ms (default: 1000) */
+  /** Base retry delay in ms, doubled each time up to 10 s (default: 1000) */
   retryDelayMs?: number;
-  /** Circuit breaker failure threshold (default: 5) */
+  /** Consecutive failures that open the circuit breaker, 0 to disable (default: 5) */
   circuitBreakerThreshold?: number;
-  /** Circuit breaker reset time in ms (default: 30000) */
+  /** Circuit breaker reset time in ms (default: 10000) */
   circuitBreakerResetMs?: number;
+  /** Longest `flush()` waits (default: 10000) */
+  flushTimeoutMs?: number;
   /** Debug mode (default: false) */
   debug?: boolean;
 }
 
+export type BatchStats = Record<'logs' | 'spans', QueueStats>;
+
+/** An OTLP span is this much longer than the span object it is made from. */
+const OTLP_GROWTH = 2.5;
+
 export class BatchTransport implements Transport {
-  private logBuffer: InternalLogEntry[] = [];
-  private spanBuffer: Span[] = [];
+  private logs: SendQueue<InternalLogEntry>;
+  private spans: SendQueue<Span>;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private inner: Transport;
-  private batchSize: number;
-  private maxBufferSize: number;
-  private maxRetries: number;
-  private retryDelayMs: number;
-  private circuitBreaker: CircuitBreaker;
-  private debug: boolean;
+  private flushTimeoutMs: number;
 
   constructor(options: BatchTransportOptions) {
-    this.inner = options.inner;
-    this.batchSize = options.batchSize ?? 100;
-    this.maxBufferSize = options.maxBufferSize ?? 10000;
-    this.maxRetries = options.maxRetries ?? 3;
-    this.retryDelayMs = options.retryDelayMs ?? 1000;
-    this.debug = options.debug ?? false;
-
-    this.circuitBreaker = new CircuitBreaker(
-      options.circuitBreakerThreshold ?? 5,
-      options.circuitBreakerResetMs ?? 30000,
+    const { inner } = options;
+    const maxBatchBytes = options.maxBatchBytes ?? 5 * 1024 * 1024;
+    const queue: QueueOptions = {
+      maxEntries: options.maxBufferSize ?? 20000,
+      maxBytes: options.maxBufferBytes ?? 16 * 1024 * 1024,
+      maxBatchBytes,
+      batchSize: Math.min(options.batchSize ?? 100, 1000),
+      maxRetries: options.maxRetries ?? 30,
+      retryDelayMs: options.retryDelayMs ?? 1000,
+      circuitBreakerThreshold: options.circuitBreakerThreshold ?? 5,
+      circuitBreakerResetMs: options.circuitBreakerResetMs ?? 10000,
+      debug: options.debug ?? false,
+    };
+    this.flushTimeoutMs = options.flushTimeoutMs ?? 10000;
+    this.logs = new SendQueue((entries) => inner.sendLogs(entries), queue, 'logs');
+    this.spans = new SendQueue(
+      (spans) => inner.sendSpans?.(spans) ?? Promise.resolve(),
+      { ...queue, maxBatchBytes: maxBatchBytes / OTLP_GROWTH },
+      'spans',
     );
 
     const interval = options.flushInterval ?? 5000;
-    this.timer = setInterval(() => this.flush(), interval);
+    this.timer = setInterval(() => {
+      void this.logs.kick();
+      void this.spans.kick();
+    }, interval);
   }
 
   async sendLogs(logs: InternalLogEntry[]): Promise<void> {
-    for (const log of logs) {
-      if (this.logBuffer.length >= this.maxBufferSize) {
-        if (this.debug) console.warn('[LogTide] Log buffer full, dropping log');
-        continue;
-      }
-      this.logBuffer.push(log);
-    }
-
-    if (this.logBuffer.length >= this.batchSize) {
-      await this.flush();
-    }
+    this.logs.push(logs);
+    if (this.logs.full) await this.logs.kick();
   }
 
   async sendSpans(spans: Span[]): Promise<void> {
-    for (const span of spans) {
-      if (this.spanBuffer.length >= this.maxBufferSize) {
-        if (this.debug) console.warn('[LogTide] Span buffer full, dropping span');
-        continue;
-      }
-      this.spanBuffer.push(span);
-    }
-
-    if (this.spanBuffer.length >= this.batchSize) {
-      await this.flush();
-    }
+    this.spans.push(spans);
+    if (this.spans.full) await this.spans.kick();
   }
 
   /**
@@ -87,75 +85,20 @@ export class BatchTransport implements Transport {
    * otherwise die with the page.
    */
   drainPendingLogs(): InternalLogEntry[] {
-    return this.logBuffer.splice(0);
+    return this.logs.drain();
   }
 
   /** Hand back the buffered spans without sending them; see `drainPendingLogs`. */
   drainPendingSpans(): Span[] {
-    return this.spanBuffer.splice(0);
+    return this.spans.drain();
   }
 
   async flush(): Promise<void> {
-    if (!this.circuitBreaker.canAttempt()) {
-      if (this.debug) console.warn('[LogTide] Circuit breaker open, skipping flush');
-      return;
-    }
-
-    const logs = this.logBuffer.splice(0);
-    const spans = this.spanBuffer.splice(0);
-
-    if (logs.length > 0) {
-      await this.sendWithRetry(() => this.inner.sendLogs(logs), logs.length, 'logs');
-    }
-
-    if (spans.length > 0 && this.inner.sendSpans) {
-      await this.sendWithRetry(() => this.inner.sendSpans!(spans), spans.length, 'spans');
-    }
+    await Promise.all([this.logs.flush(this.flushTimeoutMs), this.spans.flush(this.flushTimeoutMs)]);
   }
 
-  private async sendWithRetry(
-    fn: () => Promise<void>,
-    count: number,
-    type: string,
-  ): Promise<void> {
-    let lastError: Error | null = null;
-
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      try {
-        await fn();
-        this.circuitBreaker.recordSuccess();
-        if (this.debug) console.log(`[LogTide] Sent ${count} ${type}`);
-        return;
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-
-        // Permanent client errors (4xx except 408/429) will not become
-        // valid by retrying: drop the batch after the first attempt.
-        if (lastError instanceof HttpError && !lastError.isRetryable) {
-          if (this.debug) {
-            console.warn(`[LogTide] Non-retryable error (HTTP ${lastError.status}), dropping ${type}`);
-          }
-          break;
-        }
-
-        if (attempt < this.maxRetries) {
-          let delay = this.retryDelayMs * Math.pow(2, attempt);
-          // A server-provided Retry-After overrides the computed backoff
-          if (lastError instanceof HttpError && lastError.retryAfterMs !== undefined) {
-            delay = lastError.retryAfterMs;
-          }
-          if (this.debug) {
-            console.warn(`[LogTide] Retry ${attempt + 1}/${this.maxRetries} for ${type}: ${lastError.message}`);
-          }
-          await new Promise((r) => setTimeout(r, delay));
-        }
-      }
-    }
-
-    this.circuitBreaker.recordFailure();
-    if (this.debug) {
-      console.error(`[LogTide] Failed to send ${count} ${type}: ${lastError?.message}`);
-    }
+  getStats(): BatchStats {
+    return { logs: { ...this.logs.stats }, spans: { ...this.spans.stats } };
   }
 
   destroy(): void {
@@ -163,5 +106,7 @@ export class BatchTransport implements Transport {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.logs.destroy();
+    this.spans.destroy();
   }
 }
