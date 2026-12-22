@@ -13,6 +13,10 @@ export interface OfflineTransportOptions {
   debug?: boolean;
 }
 
+/** What one page may have in flight with `sendBeacon` and `keepalive`, with a margin. */
+const BEACON_BYTES = 60_000;
+const BEACON_ENTRIES = 1000;
+
 /**
  * Transport wrapper that buffers logs/spans during connectivity loss
  * and uses sendBeacon on page unload for reliable delivery.
@@ -20,9 +24,12 @@ export interface OfflineTransportOptions {
  * - Listens to `navigator.onLine` and `online`/`offline` events
  * - When offline: buffers items in memory (bounded)
  * - When back online: flushes buffered items to inner transport
- * - On `pagehide` and when the page becomes hidden: `sendBeacon` for the logs,
- *   and the spans still buffered go out with `fetch(..., { keepalive: true })`
- *   (when the inner transport supports it). Spans still in flight are left alone.
+ * - On `pagehide` and when the page becomes hidden: `sendBeacon` for the newest
+ *   logs that fit, and `fetch(..., { keepalive: true })` for the newest spans
+ *   (when the inner transport supports it). The rest stays buffered in case the
+ *   page lives on; nothing is written to browser storage. While the server is
+ *   unreachable the beaconed logs stay buffered too. Spans still in flight are
+ *   left alone.
  */
 export class OfflineTransport implements Transport {
   private inner: Transport;
@@ -35,7 +42,9 @@ export class OfflineTransport implements Transport {
   private isOnline: boolean;
   private boundOnline: () => void;
   private boundOffline: () => void;
-  private boundPageHide: () => void;
+  private boundPageHide: (event?: Event) => void;
+  /** Already given to `sendBeacon` and still buffered: not sent that way again. */
+  private beaconed = new WeakSet<InternalLogEntry>();
   private boundVisibilityChange: () => void;
 
   constructor(options: OfflineTransportOptions) {
@@ -76,11 +85,14 @@ export class OfflineTransport implements Transport {
     }
 
     for (const log of logs) {
-      if (this.logBuffer.length >= this.maxBufferSize) {
-        if (this.debug) console.warn('[LogTide:Offline] Log buffer full, dropping');
-        break;
-      }
       this.logBuffer.push(log);
+    }
+    const excess = this.logBuffer.length - this.maxBufferSize;
+    if (excess > 0) {
+      // the oldest go, as everywhere
+      this.logBuffer.splice(0, excess);
+      this.inner.countUnload?.(0, excess);
+      if (this.debug) console.warn('[LogTide:Offline] Log buffer full, dropping the oldest');
     }
   }
 
@@ -139,29 +151,34 @@ export class OfflineTransport implements Transport {
     if (this.debug) console.log('[LogTide:Offline] Gone offline, buffering');
   }
 
-  private handlePageHide(): void {
-    // The inner batch transport may hold up to one flush interval of logs;
-    // page teardown is the last chance to get them out, so drain them into
-    // the beacon payload. The offline bound does not apply here — sending
-    // beats bounding when the page is about to die.
-    const pending = this.inner.drainPendingLogs?.() ?? [];
-    if (pending.length > 0) {
-      this.logBuffer.push(...pending);
-    }
-    // Use sendBeacon for reliable delivery on page unload
-    if (this.beaconUrl && this.logBuffer.length > 0) {
-      this.sendViaBeacon(this.logBuffer.splice(0));
-    }
+  private handlePageHide(event?: Event): void {
+    // a page kept in the back/forward cache, or only hidden, may live on
+    const closing = event?.type === 'pagehide' && !(event as { persisted?: boolean }).persisted;
     // Spans batched in the inner transport: export them now, with keepalive so
     // the request outlives the page
+    let spanBytes = 0;
     try {
-      this.inner.flushSpansOnUnload?.();
+      spanBytes = this.inner.flushSpansOnUnload?.() || 0;
     } catch {
       // never throw from a page lifecycle handler
     }
-    // Also flush any buffered data through inner transport
-    // (sendBeacon is fire-and-forget, but try the regular path too)
-    if (this.logBuffer.length > 0 || this.spanBuffer.length > 0) {
+    // The inner batch transport may hold up to one flush interval of logs, or
+    // a whole backlog if the server is away
+    const all = [...this.logBuffer.splice(0), ...(this.inner.drainPendingLogs?.() ?? [])];
+    const down = !this.isOnline || !!this.inner.serverUnreachable?.();
+    const taken = this.sendViaBeacon(all, BEACON_BYTES - spanBytes);
+    // with the server away a beacon is a shot in the dark: the entries stay too
+    const keep = down ? all : all.filter((log) => !taken.has(log));
+    for (const log of taken) this.beaconed.add(log);
+    const lost = closing ? keep.filter((log) => !this.beaconed.has(log)).length : 0;
+    this.inner.countUnload?.(taken.size, lost);
+
+    if (keep.length > 0 && this.inner.keepUnsentLogs) {
+      this.inner.keepUnsentLogs(keep);
+    } else {
+      this.logBuffer.push(...keep);
+    }
+    if (this.isOnline && (this.logBuffer.length > 0 || this.spanBuffer.length > 0)) {
       this.flushBuffers().catch(() => {});
     }
   }
@@ -191,48 +208,32 @@ export class OfflineTransport implements Transport {
     }
   }
 
-  private sendViaBeacon(logs: InternalLogEntry[]): void {
-    if (typeof navigator === 'undefined' || !navigator.sendBeacon || !this.beaconUrl) return;
+  /** Beacon the newest entries that fit; returns those the browser accepted. */
+  private sendViaBeacon(logs: InternalLogEntry[], budget: number): Set<InternalLogEntry> {
+    const taken = new Set<InternalLogEntry>();
+    if (typeof navigator === 'undefined' || !navigator.sendBeacon || !this.beaconUrl) return taken;
 
-    // sendBeacon has a ~64KB limit per call — split into chunks if needed
-    const MAX_BEACON_SIZE = 60_000; // leave margin below 64KB
-    const chunks = this.chunkBySize(logs, MAX_BEACON_SIZE);
-
-    for (const chunk of chunks) {
-      const payload = JSON.stringify({
-        logs: chunk,
-        ...(this.apiKey ? { _apiKey: this.apiKey } : {}),
-      });
-
-      const blob = new Blob([payload], { type: 'application/json' });
-      const sent = navigator.sendBeacon(this.beaconUrl, blob);
-
-      if (this.debug) {
-        console.log(`[LogTide:Offline] sendBeacon ${sent ? 'ok' : 'failed'}: ${chunk.length} logs`);
-      }
+    const encoder = new TextEncoder();
+    const chosen: InternalLogEntry[] = [];
+    let bytes = encoder.encode(JSON.stringify({ logs: [], _apiKey: this.apiKey })).length;
+    for (let i = logs.length - 1; i >= 0 && chosen.length < BEACON_ENTRIES; i--) {
+      if (this.beaconed.has(logs[i])) continue;
+      const size = encoder.encode(JSON.stringify(logs[i])).length + 1;
+      // one that could never fit does not stop the older ones
+      if (size > budget) continue;
+      if (bytes + size > budget) break;
+      bytes += size;
+      chosen.push(logs[i]);
     }
-  }
+    if (chosen.length === 0) return taken;
+    chosen.reverse();
 
-  private chunkBySize(logs: InternalLogEntry[], maxBytes: number): InternalLogEntry[][] {
-    const chunks: InternalLogEntry[][] = [];
-    let current: InternalLogEntry[] = [];
-    let currentSize = 0;
-
-    for (const log of logs) {
-      const logSize = JSON.stringify(log).length;
-      if (currentSize + logSize > maxBytes && current.length > 0) {
-        chunks.push(current);
-        current = [];
-        currentSize = 0;
-      }
-      current.push(log);
-      currentSize += logSize;
+    const payload = JSON.stringify({ logs: chosen, ...(this.apiKey ? { _apiKey: this.apiKey } : {}) });
+    const sent = navigator.sendBeacon(this.beaconUrl, new Blob([payload], { type: 'application/json' }));
+    if (this.debug) {
+      console.log(`[LogTide:Offline] sendBeacon ${sent ? 'ok' : 'failed'}: ${chosen.length} logs`);
     }
-
-    if (current.length > 0) {
-      chunks.push(current);
-    }
-
-    return chunks;
+    if (sent) for (const log of chosen) taken.add(log);
+    return taken;
   }
 }
