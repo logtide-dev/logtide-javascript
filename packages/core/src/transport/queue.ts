@@ -14,6 +14,10 @@ const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_RETRY_AFTER_MS = 5 * 60_000;
 /** Requests one refused batch may cost while looking for what is wrong in it. */
 const MAX_SPLITS = 64;
+/** Batches refused in full, one after the other, before the next are no longer split. */
+const MAX_REFUSED_IN_A_ROW = 2;
+/** Smaller batches do not count towards that: a refused single entry says little. */
+const COUNTS_AS_REFUSED_FROM = 10;
 
 export interface QueueOptions {
   maxEntries: number;
@@ -46,7 +50,7 @@ interface Batch<T> {
   items: Item<T>[];
   attempts: number;
   /** Shared by the halves of a refused batch. */
-  budget: { splits: number };
+  whole: { size: number; splits: number; pieces: number; accepted: number };
 }
 
 const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : undefined;
@@ -105,6 +109,8 @@ export class SendQueue<T> {
   private failures = 0;
   private stopped = false;
   private warned = false;
+  /** Batches of which the server took nothing, since the last thing it accepted. */
+  private refused = 0;
   private breaker: CircuitBreaker;
   readonly stats: QueueStats = { sent: 0, dropped: 0, errors: 0, retries: 0, circuitBreakerTrips: 0 };
 
@@ -112,6 +118,8 @@ export class SendQueue<T> {
     private send: (values: T[]) => Promise<void>,
     private options: QueueOptions,
     private label: string,
+    /** Shared with the other queue, so the key is complained about once. */
+    private notices: { auth: boolean } = { auth: false },
   ) {
     this.breaker = new CircuitBreaker(options.circuitBreakerThreshold, options.circuitBreakerResetMs);
   }
@@ -259,6 +267,9 @@ export class SendQueue<T> {
         this.stats.sent += batch.items.length;
         this.failures = 0;
         this.warned = false;
+        this.refused = 0;
+        batch.whole.accepted++;
+        batch.whole.pieces--;
         this.breaker.recordSuccess();
         if (this.options.debug) console.log(`[LogTide] Sent ${batch.items.length} ${this.label}`);
       } catch (error) {
@@ -270,6 +281,14 @@ export class SendQueue<T> {
           // the server is there: find what it will not take
           this.breaker.recordSuccess();
           this.split(batch, status);
+          continue;
+        }
+        if (status === 401 || status === 403) {
+          this.stats.dropped += batch.items.length;
+          if (this.options.debug && !this.notices.auth) {
+            console.warn(`[LogTide] The server refused the API key (HTTP ${status}): dropping`);
+            this.notices.auth = true;
+          }
           continue;
         }
         if (error instanceof HttpError && !error.isRetryable) {
@@ -305,11 +324,17 @@ export class SendQueue<T> {
   }
 
   private split(batch: Batch<T>, status: number): void {
-    if (batch.items.length === 1 || batch.budget.splits <= 0) {
+    const { whole } = batch;
+    // a server that takes nothing would otherwise cost over a hundred requests per batch
+    const givenUp = this.refused >= MAX_REFUSED_IN_A_ROW;
+    if (givenUp || batch.items.length === 1 || whole.splits <= 0) {
       this.drop(batch.items.length, `HTTP ${status}`);
+      const nothingTaken = --whole.pieces === 0 && whole.accepted === 0;
+      if (nothingTaken && whole.size >= COUNTS_AS_REFUSED_FROM) this.refused++;
       return;
     }
-    batch.budget.splits--;
+    whole.splits--;
+    whole.pieces++;
     const half = Math.ceil(batch.items.length / 2);
     this.requeue({ ...batch, items: batch.items.slice(half) });
     this.requeue({ ...batch, items: batch.items.slice(0, half) });
@@ -325,7 +350,11 @@ export class SendQueue<T> {
       while (n < most && (n === 0 || size + this.queue[n].bytes + 1 <= this.options.maxBatchBytes)) {
         size += this.queue[n++].bytes + 1;
       }
-      batch = { items: this.queue.splice(0, n), attempts: 0, budget: { splits: MAX_SPLITS } };
+      batch = {
+        items: this.queue.splice(0, n),
+        attempts: 0,
+        whole: { size: n, splits: MAX_SPLITS, pieces: 1, accepted: 0 },
+      };
     }
     this.count -= batch.items.length;
     for (const item of batch.items) this.bytes -= item.bytes;

@@ -58,11 +58,13 @@ export class BatchTransport implements Transport {
       staleAfterMs: (options.requestTimeoutMs ?? 30000) + 5000,
     };
     this.flushTimeoutMs = options.flushTimeoutMs ?? 10000;
-    this.logs = new SendQueue((entries) => inner.sendLogs(entries), queue, 'logs');
+    const notices = { auth: false };
+    this.logs = new SendQueue((entries) => inner.sendLogs(entries), queue, 'logs', notices);
     this.spans = new SendQueue(
       (spans) => inner.sendSpans?.(spans) ?? Promise.resolve(),
       { ...queue, maxBatchBytes: maxBatchBytes / OTLP_GROWTH },
       'spans',
+      notices,
     );
 
     const interval = options.flushInterval ?? 5000;
