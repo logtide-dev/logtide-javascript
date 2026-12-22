@@ -99,13 +99,15 @@ function endOpenStreams(client: LogtideClient): number {
   return ended;
 }
 
-// one per copy of this module: each drains its own calls
-const INTEGRATION = `@logtide/ai:${Math.random().toString(36).slice(2)}`;
+// one per copy of this module: each drains its own calls. Drawn at first use,
+// since some runtimes refuse random values when a module is imported
+let integration: string | undefined;
 let watchingExit = false;
 
 function watchShutdown(client: LogtideClient): void {
   // `close()` tears integrations down before its last flush
-  client.addIntegration({ name: INTEGRATION, setup() {}, teardown: () => void endOpenStreams(client) });
+  integration ??= `@logtide/ai:${Math.random().toString(36).slice(2)}`;
+  client.addIntegration({ name: integration, setup() {}, teardown: () => void endOpenStreams(client) });
   const proc = (globalThis as { process?: { on?: (event: string, listener: () => void) => void } }).process;
   if (watchingExit || !proc?.on) return;
   watchingExit = true;
