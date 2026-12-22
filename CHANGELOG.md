@@ -9,7 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.0] - 2026-12-21
 
+### Fixed
+
+- **A server outage could stop log delivery for good.** After the circuit breaker opened, the whole backlog went out in one request, LogTide refused more than 1000 logs with a 400, the batch was lost and the breaker opened again. Requests now carry at most 1000 logs or spans and 5 MiB, one at a time and in order.
+- **A batch refused with 400 or 413 is split** to find what the server will not take, and only that is dropped. A log whose metadata cannot be written as JSON no longer takes its batch with it.
+- Failed span exports are now told apart by status, honouring `Retry-After`, and every export request times out after 30 seconds.
+
+### Changed
+
+- **An outage is carried over instead of losing what was on its way** (behaviour change). A batch that cannot be sent stays first in line. The defaults are now `maxRetries` 30 (was 3), retry delays up to 10 s, `circuitBreakerResetMs` 10000 (was 30000) and `maxBufferSize` 20000 (was 10000), with a new `maxBufferBytes` of 16 MiB. A full buffer now drops the **oldest** entries (it dropped the newest).
+- `flush()` and `close()` wait at most `flushTimeoutMs` (10 s), and try once even with the breaker open.
+
 ### Added
+
+- **`client.getMetrics()`** in `@logtide/core`: logs and spans sent and dropped, errors, retries and circuit breaker trips.
+- New options `maxBufferBytes`, `maxBatchBytes` and `flushTimeoutMs`.
 
 - **`@logtide/ai`**, a new package that records calls to language models as spans, so LogTide shows them as conversations with their tokens.
 - **`wrapOpenAI()` and `wrapAnthropic()`** return a client that behaves like the original and records OpenAI chat completions, responses and embeddings, and Anthropic messages (stable and beta), including the clients' `parse`, `stream`, `runTools`, `toolRunner` and `thread` helpers. Streams and runners keep the conversation and parent span of the moment you called for them. Results, errors and streams reach your code as before, and nothing is added to your requests. `openai` and `@anthropic-ai/sdk` are optional peer dependencies.

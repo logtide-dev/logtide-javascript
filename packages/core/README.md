@@ -120,11 +120,14 @@ await client.close();
 | `hostname` | `string` | `os.hostname()` on Node | Host name sent as the top-level `hostname` and as `metadata.hostname` of every log (a `hostname` you put in the log metadata wins there), and as `host.name` on exported spans. Browsers and edge runtimes send none unless you set it; `''` sends none anywhere |
 | `batchSize` | `number` | `100` | Logs to batch before sending |
 | `flushInterval` | `number` | `5000` | Auto-flush interval in ms |
-| `maxBufferSize` | `number` | `10000` | Max logs in buffer before dropping |
-| `maxRetries` | `number` | `3` | Max retry attempts on failure |
-| `retryDelayMs` | `number` | `1000` | Initial retry delay (exponential backoff) |
+| `maxBufferSize` | `number` | `20000` | Entries held while they cannot be sent; the oldest are dropped |
+| `maxBufferBytes` | `number` | `16777216` | The same limit in bytes of JSON |
+| `maxBatchBytes` | `number` | `5242880` | Most bytes of JSON in one request (never more than 1000 entries) |
+| `flushTimeoutMs` | `number` | `10000` | Longest `flush()` and `close()` wait for the server |
+| `maxRetries` | `number` | `30` | Attempts to send a batch again before dropping it |
+| `retryDelayMs` | `number` | `1000` | Initial retry delay, doubled each time up to 10 s |
 | `circuitBreakerThreshold` | `number` | `5` | Failures before opening circuit |
-| `circuitBreakerResetMs` | `number` | `30000` | Time before retrying after circuit opens |
+| `circuitBreakerResetMs` | `number` | `10000` | Time before retrying after circuit opens |
 | `debug` | `boolean` | `false` | Enable debug logging |
 | `transport` | `Transport` | — | Custom transport (overrides default) |
 | `integrations` | `Integration[]` | — | Integrations to install |
