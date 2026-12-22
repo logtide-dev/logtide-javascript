@@ -25,6 +25,8 @@ export interface QueueOptions {
   circuitBreakerThreshold: number;
   circuitBreakerResetMs: number;
   debug: boolean;
+  /** A request unanswered for this long is given up on, whatever became of its promise. */
+  staleAfterMs: number;
 }
 
 export interface QueueStats {
@@ -94,6 +96,10 @@ export class SendQueue<T> {
   private count = 0;
   private bytes = 0;
   private sending: Promise<void> | null = null;
+  /** The batch of the request under way, and since when. */
+  private inflight: { batch: Batch<T>; since: number } | null = null;
+  /** Moves on when a request is abandoned: its late answer then counts for nothing. */
+  private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private retryAt = 0;
   private failures = 0;
@@ -140,7 +146,10 @@ export class SendQueue<T> {
 
   /** Send what is waiting, unless a request or a pause is already under way. */
   kick(): Promise<void> {
-    return this.sending ?? (this.timer ? Promise.resolve() : this.start(false));
+    this.abandonStale();
+    if (this.sending) return this.sending;
+    // by the clock: in some runtimes the timer of a pause never fires
+    return Date.now() < this.retryAt ? Promise.resolve() : this.start(false);
   }
 
   /**
@@ -150,8 +159,9 @@ export class SendQueue<T> {
    */
   async flush(timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    this.abandonStale();
     const settled = () => this.stats.sent + this.stats.dropped;
-    const target = settled() + this.count;
+    const target = settled() + this.count + (this.inflight?.batch.items.length ?? 0);
     let timedOut = false;
     let limit: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<void>((resolve) => {
@@ -168,7 +178,7 @@ export class SendQueue<T> {
         force = false;
         if (this.breaker.getState() === 'OPEN') return;
         const pause = this.retryAt - Date.now();
-        if (this.timer && pause > 0) {
+        if (pause > 0) {
           if (Date.now() + pause >= deadline) return;
           await new Promise((resolve) => setTimeout(resolve, pause));
         }
@@ -197,18 +207,39 @@ export class SendQueue<T> {
 
   private start(force: boolean): Promise<void> {
     this.clearPause();
-    const run = this.run(force)
+    const run: Promise<void> = this.run(force)
       .catch(() => {})
       .finally(() => {
-        this.sending = null;
+        if (this.sending === run) this.sending = null;
       });
     this.sending = run;
     return run;
   }
 
+  /**
+   * A frozen function, or a runtime that drops the I/O of a finished request,
+   * can leave a request that never settles. With one request at a time that
+   * would stop delivery for good, so its batch is taken back.
+   */
+  private abandonStale(): void {
+    const stale = this.inflight;
+    if (!stale || Date.now() - stale.since <= this.options.staleAfterMs) return;
+    this.generation++;
+    this.inflight = null;
+    this.sending = null;
+    this.stats.errors++;
+    if (++stale.batch.attempts > this.options.maxRetries) {
+      this.drop(stale.batch.items.length, 'no answer');
+    } else {
+      this.stats.retries++;
+      this.requeue(stale.batch);
+    }
+  }
+
   private async run(force: boolean): Promise<void> {
     // what was waiting goes, however little; what arrives meanwhile waits for a full batch
     let owed = this.count;
+    const generation = this.generation;
     while (!this.stopped && this.count > 0 && (owed > 0 || this.again.length > 0 || this.full)) {
       const allowed = this.breaker.canAttempt();
       if (!allowed && !force) {
@@ -220,14 +251,19 @@ export class SendQueue<T> {
       force = false;
       const batch = this.take();
       owed -= batch.items.length;
+      this.inflight = { batch, since: Date.now() };
       try {
         await this.send(batch.items.map((item) => item.value));
+        if (generation !== this.generation) return;
+        this.inflight = null;
         this.stats.sent += batch.items.length;
         this.failures = 0;
         this.warned = false;
         this.breaker.recordSuccess();
         if (this.options.debug) console.log(`[LogTide] Sent ${batch.items.length} ${this.label}`);
       } catch (error) {
+        if (generation !== this.generation) return;
+        this.inflight = null;
         const status = error instanceof HttpError ? error.status : undefined;
         this.stats.errors++;
         if (status === 400 || status === 413) {
@@ -331,14 +367,20 @@ export class SendQueue<T> {
     this.clearPause();
     if (this.stopped) return;
     this.retryAt = Date.now() + ms;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.start(false);
-    }, ms);
+    try {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.retryAt = 0;
+        void this.kick();
+      }, ms);
+    } catch {
+      // no timers here: the next entry or flush sends once the pause is over
+    }
   }
 
   private clearPause(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.retryAt = 0;
   }
 }

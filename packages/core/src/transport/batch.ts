@@ -22,6 +22,8 @@ export interface BatchTransportOptions {
   circuitBreakerThreshold?: number;
   /** Circuit breaker reset time in ms (default: 10000) */
   circuitBreakerResetMs?: number;
+  /** The timeout of one request of `inner`, past which it is given up on (default: 30000) */
+  requestTimeoutMs?: number;
   /** Longest `flush()` waits (default: 10000) */
   flushTimeoutMs?: number;
   /** Debug mode (default: false) */
@@ -52,6 +54,8 @@ export class BatchTransport implements Transport {
       circuitBreakerThreshold: options.circuitBreakerThreshold ?? 5,
       circuitBreakerResetMs: options.circuitBreakerResetMs ?? 10000,
       debug: options.debug ?? false,
+      // a little after the transport's own timeout, which normally acts first
+      staleAfterMs: (options.requestTimeoutMs ?? 30000) + 5000,
     };
     this.flushTimeoutMs = options.flushTimeoutMs ?? 10000;
     this.logs = new SendQueue((entries) => inner.sendLogs(entries), queue, 'logs');
@@ -62,10 +66,14 @@ export class BatchTransport implements Transport {
     );
 
     const interval = options.flushInterval ?? 5000;
-    this.timer = setInterval(() => {
-      void this.logs.kick();
-      void this.spans.kick();
-    }, interval);
+    try {
+      this.timer = setInterval(() => {
+        void this.logs.kick();
+        void this.spans.kick();
+      }, interval);
+    } catch {
+      // some edge runtimes refuse timers outside a request: full batches and flush() still send
+    }
   }
 
   async sendLogs(logs: InternalLogEntry[]): Promise<void> {
