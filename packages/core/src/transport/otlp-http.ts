@@ -157,12 +157,14 @@ export class OtlpHttpTransport implements Transport {
   private environment?: string;
   private release?: string;
   private hostname?: string;
+  private timeoutMs?: number;
 
   constructor(
     dsn: DSN,
     serviceName: string,
-    options?: { environment?: string; release?: string; hostname?: string },
+    options?: { environment?: string; release?: string; hostname?: string; timeoutMs?: number },
   ) {
+    this.timeoutMs = options?.timeoutMs;
     this.dsn = dsn;
     this.serviceName = serviceName;
     this.environment = options?.environment;
@@ -226,7 +228,7 @@ export class OtlpHttpTransport implements Transport {
           'X-API-Key': this.dsn.apiKey,
         },
         body,
-        ...(keepalive ? { keepalive: true } : requestTimeout()),
+        ...(keepalive ? { keepalive: true } : requestTimeout(this.timeoutMs)),
       }),
     );
 

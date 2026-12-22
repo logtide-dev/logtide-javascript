@@ -7,8 +7,11 @@ import { withoutTracing } from '../active-span';
 export class LogtideHttpTransport implements Transport {
   private dsn: DSN;
 
-  constructor(dsn: DSN) {
+  private timeoutMs?: number;
+
+  constructor(dsn: DSN, options?: { timeoutMs?: number }) {
     this.dsn = dsn;
+    this.timeoutMs = options?.timeoutMs;
   }
 
   async sendLogs(logs: InternalLogEntry[]): Promise<void> {
@@ -20,7 +23,7 @@ export class LogtideHttpTransport implements Transport {
           'X-API-Key': this.dsn.apiKey,
         },
         body: JSON.stringify({ logs }),
-        ...requestTimeout(),
+        ...requestTimeout(this.timeoutMs),
       }),
     );
 
@@ -29,7 +32,7 @@ export class LogtideHttpTransport implements Transport {
       throw new HttpError(
         response.status,
         `LogTide ingest failed: HTTP ${response.status}: ${text}`,
-        parseRetryAfterMs(response.headers.get('Retry-After')),
+        parseRetryAfterMs(response.headers?.get('Retry-After') ?? null),
       );
     }
   }

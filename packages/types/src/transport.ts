@@ -16,5 +16,11 @@ export interface Transport {
    * survives the page going away (`fetch` with `keepalive`). Fire and forget;
    * wrappers call it on `pagehide` and when the page becomes hidden.
    */
-  flushSpansOnUnload?(): void;
+  flushSpansOnUnload?(): number | void;
+  /** Optional: take back logs that were drained and could not be handed over. */
+  keepUnsentLogs?(logs: InternalLogEntry[]): void;
+  /** Optional: true while the last requests to the server have been failing. */
+  serverUnreachable?(): boolean;
+  /** Optional: count logs given to `sendBeacon` and logs a closing page left behind. */
+  countUnload?(beaconed: number, dropped: number): void;
 }

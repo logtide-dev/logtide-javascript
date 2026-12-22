@@ -28,6 +28,9 @@ import { OtlpHttpTransport } from './transport/otlp-http';
 import { BatchTransport } from './transport/batch';
 import type { LogtideMetrics } from './metrics';
 
+/** Share of the browser's 64 KiB keepalive allowance given to spans on unload; logs get the rest. */
+const UNLOAD_SPAN_BYTES = 30_000;
+
 /**
  * Composite transport that sends logs via LogTide HTTP and spans via OTLP.
  */
@@ -35,12 +38,13 @@ class DefaultTransport implements Transport {
   private logTransport: BatchTransport;
   private spanTransport: BatchTransport;
   private spanExporter: OtlpHttpTransport;
+  private beaconed = 0;
 
   constructor(options: ClientOptions) {
     const dsn = resolveDSN(options);
 
     this.logTransport = new BatchTransport({
-      inner: new LogtideHttpTransport(dsn),
+      inner: new LogtideHttpTransport(dsn, { timeoutMs: options.requestTimeoutMs }),
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
@@ -58,6 +62,7 @@ class DefaultTransport implements Transport {
       environment: options.environment,
       release: options.release,
       hostname: options.hostname ?? detectHostname(),
+      timeoutMs: options.requestTimeoutMs,
     });
     this.spanTransport = new BatchTransport({
       inner: this.spanExporter,
@@ -93,6 +98,7 @@ class DefaultTransport implements Transport {
     return {
       logsSent: logs.sent,
       logsDropped: logs.dropped,
+      logsBeaconed: this.beaconed,
       spansSent: spans.sent,
       spansDropped: spans.dropped,
       errors: logs.errors + spans.errors,
@@ -105,13 +111,44 @@ class DefaultTransport implements Transport {
     return this.logTransport.drainPendingLogs();
   }
 
-  /** Export the buffered spans now with `keepalive`, for a page that is going away. */
-  flushSpansOnUnload(): void {
+  keepUnsentLogs(logs: InternalLogEntry[]): void {
+    this.logTransport.keepUnsentLogs(logs);
+  }
+
+  serverUnreachable(): boolean {
+    return this.logTransport.isFailing() || this.spanTransport.isFailing();
+  }
+
+  countUnload(beaconed: number, dropped: number): void {
+    this.beaconed += beaconed;
+    this.logTransport.countDroppedLogs(dropped);
+  }
+
+  /**
+   * Export the newest buffered spans now with `keepalive`, for a page that may
+   * be going away. What does not fit, or cannot be sent, stays buffered.
+   * Returns about how many bytes of the browser's keepalive allowance it used.
+   */
+  flushSpansOnUnload(): number {
     const spans = this.spanTransport.drainPendingSpans();
-    if (spans.length === 0) return;
-    this.spanExporter.sendSpans(spans, { keepalive: true }).catch(() => {
-      // the page is going away; nobody is left to retry
-    });
+    let first = spans.length;
+    let bytes = 0;
+    while (first > 0 && spans.length - first < 1000) {
+      // an OTLP span is about this much longer than the span object
+      const size = JSON.stringify(spans[first - 1]).length * 2.5;
+      if (bytes + size > UNLOAD_SPAN_BYTES) break;
+      bytes += size;
+      first--;
+    }
+    const now = spans.slice(first);
+    if (first > 0) this.spanTransport.keepUnsentSpans(spans.slice(0, first));
+    if (now.length > 0) {
+      this.spanExporter.sendSpans(now, { keepalive: true }).catch(() => {
+        // if the page lives on, they go again the normal way
+        this.spanTransport.keepUnsentSpans(now);
+      });
+    }
+    return Math.round(bytes);
   }
 
   destroy(): void {
@@ -435,6 +472,7 @@ export class LogtideClient implements IClient {
       this.builtIn?.getMetrics() ?? {
         logsSent: 0,
         logsDropped: 0,
+        logsBeaconed: 0,
         spansSent: 0,
         spansDropped: 0,
         errors: 0,

@@ -123,6 +123,7 @@ await client.close();
 | `maxBufferSize` | `number` | `20000` | Entries held while they cannot be sent; the oldest are dropped |
 | `maxBufferBytes` | `number` | `16777216` | The same limit in bytes of JSON |
 | `maxBatchBytes` | `number` | `5242880` | Most bytes of JSON in one request (never more than 1000 entries) |
+| `requestTimeoutMs` | `number` | `30000` | A request with no answer after this long counts as failed |
 | `flushTimeoutMs` | `number` | `10000` | Longest `flush()` and `close()` wait for the server |
 | `maxRetries` | `number` | `30` | Attempts to send a batch again before dropping it |
 | `retryDelayMs` | `number` | `1000` | Initial retry delay, doubled each time up to 10 s |

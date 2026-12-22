@@ -111,6 +111,10 @@ export class SendQueue<T> {
   }
 
   push(values: T[]): void {
+    if (this.stopped) {
+      this.stats.dropped += values.length;
+      return;
+    }
     for (const value of values) {
       const item = measure(value);
       this.queue.push(item);
@@ -118,6 +122,15 @@ export class SendQueue<T> {
       this.bytes += item.bytes;
     }
     this.trim();
+  }
+
+  /** True while the last requests have failed. */
+  get failing(): boolean {
+    return this.failures > 0;
+  }
+
+  get circuitState(): string {
+    return this.breaker.getState();
   }
 
   /** Whether enough is waiting to send without waiting for the timer. */
@@ -216,13 +229,13 @@ export class SendQueue<T> {
         if (this.options.debug) console.log(`[LogTide] Sent ${batch.items.length} ${this.label}`);
       } catch (error) {
         const status = error instanceof HttpError ? error.status : undefined;
+        this.stats.errors++;
         if (status === 400 || status === 413) {
           // the server is there: find what it will not take
           this.breaker.recordSuccess();
           this.split(batch, status);
           continue;
         }
-        this.stats.errors++;
         if (error instanceof HttpError && !error.isRetryable) {
           this.drop(batch.items.length, `HTTP ${status}`);
           continue;

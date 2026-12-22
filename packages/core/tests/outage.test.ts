@@ -293,3 +293,65 @@ describe('refused and failing span exports', () => {
     expect(metrics.spansDropped).toBe(20);
   });
 });
+
+describe('a server that accepts connections and never answers', () => {
+  it('is given up on after the timeout, the buffer stays bounded, and it all arrives once it answers', async () => {
+    let silent = true;
+    let requests = 0;
+    const got: string[] = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        requests++;
+        if (silent) return;
+        got.push(...JSON.parse(raw).logs.map((l: any) => l.message));
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const client = new LogtideClient({
+      apiUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      apiKey: 'k',
+      service: 's',
+      flushInterval: 20,
+      retryDelayMs: 10,
+      circuitBreakerResetMs: 50,
+      requestTimeoutMs: 100,
+      maxBufferSize: 500,
+      flushTimeoutMs: 400,
+    });
+    logs(client, 0, 100);
+    await wait(150);
+    logs(client, 100, 800);
+    let started = Date.now();
+    await client.flush();
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(requests).toBeGreaterThan(1);
+    silent = false;
+    await until(() => got.includes('m799'));
+    expect(got.slice(-500)).toEqual(expected(300, 800));
+    expect(client.getMetrics().logsDropped).toBe(800 - got.length);
+    await client.close();
+    server.closeAllConnections();
+    server.close();
+  });
+});
+
+describe('after close', () => {
+  it('capture makes no request and is counted', async () => {
+    const { server, client } = await setup({ batchSize: 2 });
+    await client.close();
+    logs(client, 0, 5);
+    await wait(50);
+    expect(server.logBatches).toEqual([]);
+    expect(client.getMetrics().logsDropped).toBe(5);
+  });
+
+  it('a refused batch counts as a failed request', async () => {
+    const { client } = await setup({}, () => 400);
+    logs(client, 0, 1);
+    await client.flush();
+    expect(client.getMetrics()).toMatchObject({ errors: 1, logsDropped: 1 });
+  });
+});

@@ -93,6 +93,33 @@ export class BatchTransport implements Transport {
     return this.spans.drain();
   }
 
+  /** Take back drained logs, ahead of anything captured since. */
+  keepUnsentLogs(logs: InternalLogEntry[]): void {
+    this.logs.push(logs);
+    void this.logs.kick();
+  }
+
+  /** The same for spans. */
+  keepUnsentSpans(spans: Span[]): void {
+    this.spans.push(spans);
+    void this.spans.kick();
+  }
+
+  /** True while the last requests have failed. */
+  isFailing(): boolean {
+    return this.logs.failing || this.spans.failing;
+  }
+
+  /** `CLOSED`, `OPEN` or `HALF_OPEN`, for the log requests. */
+  getCircuitState(): string {
+    return this.logs.circuitState;
+  }
+
+  /** Count logs lost outside this transport. */
+  countDroppedLogs(n: number): void {
+    this.logs.stats.dropped += n;
+  }
+
   async flush(): Promise<void> {
     await Promise.all([this.logs.flush(this.flushTimeoutMs), this.spans.flush(this.flushTimeoutMs)]);
   }

@@ -33,6 +33,8 @@ export interface ClientOptions {
   maxBufferBytes?: number;
   /** Most bytes of JSON in one request (default: 5 MiB) */
   maxBatchBytes?: number;
+  /** A request with no answer after this long counts as failed (default: 30000 ms) */
+  requestTimeoutMs?: number;
   /** Longest `flush()` and `close()` wait for the server (default: 10000 ms) */
   flushTimeoutMs?: number;
   /** Most entries held while they cannot be sent; the oldest are dropped (default: 20000) */

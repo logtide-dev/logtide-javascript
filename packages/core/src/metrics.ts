@@ -3,6 +3,8 @@ export interface LogtideMetrics {
   logsSent: number;
   /** Lost: the buffer was full, the server refused them, or they were still waiting at close. */
   logsDropped: number;
+  /** Given to `sendBeacon` when a page was hidden or closed: delivery unknown. */
+  logsBeaconed: number;
   spansSent: number;
   spansDropped: number;
   /** Requests that failed. */
