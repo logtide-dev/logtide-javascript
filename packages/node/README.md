@@ -80,11 +80,11 @@ process.on('SIGINT', async () => {
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `maxBufferSize` | `number` | `10000` | Max logs in buffer (prevents memory leak) |
-| `maxRetries` | `number` | `3` | Max retry attempts on failure |
-| `retryDelayMs` | `number` | `1000` | Initial retry delay (exponential backoff) |
+| `maxBufferSize` | `number` | `20000` | Logs held while they cannot be sent; the oldest are dropped |
+| `maxRetries` | `number` | `30` | Attempts to send a batch again before dropping it |
+| `retryDelayMs` | `number` | `1000` | Initial retry delay, doubled each time up to 10 s |
 | `circuitBreakerThreshold` | `number` | `5` | Failures before opening circuit |
-| `circuitBreakerResetMs` | `number` | `30000` | Time before retrying after circuit opens |
+| `circuitBreakerResetMs` | `number` | `10000` | Time before retrying after circuit opens |
 | `enableMetrics` | `boolean` | `true` | Track internal metrics |
 | `debug` | `boolean` | `false` | Enable debug logging to console |
 | `globalMetadata` | `object` | `{}` | Metadata added to all logs |
@@ -102,15 +102,15 @@ const client = new LogTideClient({
   flushInterval: 5000,
 
   // Buffer management
-  maxBufferSize: 10000,
+  maxBufferSize: 20000,
 
   // Retry with exponential backoff (1s -> 2s -> 4s)
-  maxRetries: 3,
+  maxRetries: 30,
   retryDelayMs: 1000,
 
   // Circuit breaker
   circuitBreakerThreshold: 5,
-  circuitBreakerResetMs: 30000,
+  circuitBreakerResetMs: 10000,
 
   // Metrics & debugging
   enableMetrics: true,

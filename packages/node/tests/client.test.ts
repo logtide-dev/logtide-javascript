@@ -10,6 +10,8 @@ describe('LogTideClient', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    // a server that accepts everything: `close()` now waits for what is still being sent
+    vi.mocked(fetch).mockResolvedValue({ ok: true, status: 200 } as Response);
 
     client = new LogTideClient({
       apiUrl: 'http://localhost:8080',
@@ -499,5 +501,31 @@ describe('LogTideClient Circuit Breaker', () => {
     // Cleanup: clear the timer manually
     // @ts-expect-error accessing private property for cleanup
     if (circuitBreakerClient.timer) clearInterval(circuitBreakerClient.timer);
+  });
+});
+
+describe('LogTideClient through an outage', () => {
+  it('sends the backlog in requests of at most 1000, in order, and keeps the newest', async () => {
+    let down = true;
+    const batches: string[][] = [];
+    vi.mocked(fetch).mockReset().mockImplementation(async (_url: any, init: any) => {
+      if (down) throw new TypeError('fetch failed');
+      batches.push(JSON.parse(init.body).logs.map((l: any) => l.message));
+      return { ok: true, status: 200 } as Response;
+    });
+    const client = new LogTideClient({ apiUrl: 'http://x', apiKey: 'k', flushInterval: 20, retryDelayMs: 5, circuitBreakerResetMs: 20, maxBufferSize: 3000 });
+    const circular: any = {};
+    circular.self = circular;
+    for (let i = 0; i < 4000; i++) client.info('s', `m${i}`, i === 3999 ? circular : undefined);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(client.getCircuitBreakerState()).not.toBe('CLOSED');
+    down = false;
+    await client.close();
+    expect(Math.max(...batches.map((b) => b.length))).toBeLessThanOrEqual(1000);
+    expect(batches.flat()).toEqual(Array.from({ length: 3000 }, (_, i) => `m${1000 + i}`));
+    expect(client.getMetrics()).toMatchObject({ logsSent: 3000, logsDropped: 1000 });
+    expect(client.getCircuitBreakerState()).toBe('CLOSED');
+    client.resetMetrics();
+    expect(client.getMetrics()).toMatchObject({ logsSent: 0, logsDropped: 0, errors: 0 });
   });
 });

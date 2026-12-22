@@ -272,6 +272,10 @@ importers:
         version: 5.9.3
 
   packages/node:
+    dependencies:
+      '@logtide/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
       '@types/express':
         specifier: ^4.17.21
