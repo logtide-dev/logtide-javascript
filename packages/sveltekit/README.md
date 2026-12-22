@@ -152,6 +152,29 @@ initLogtide({
 
 ---
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+// src/hooks.server.ts
+import { sequence } from '@sveltejs/kit/hooks';
+import { hub } from '@logtide/core';
+import type { Handle } from '@sveltejs/kit';
+
+const flush: Handle = async ({ event, resolve }) => {
+  const response = await resolve(event);
+  event.platform?.context?.waitUntil(hub.flush()); // adapter-cloudflare; on Vercel use waitUntil from @vercel/functions
+  return response;
+};
+
+export const handle = sequence(flush, logtideHandle({ dsn, service: 'my-app' }));
+```
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
+
 ## Exports
 
 ```typescript

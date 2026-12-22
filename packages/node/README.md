@@ -484,6 +484,22 @@ import type {
 
 Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+export const handler = async (event) => {
+  try {
+    return await handle(event);
+  } finally {
+    await client.flush(); // or context.waitUntil(client.flush()) where the platform has it
+  }
+};
+```
+
+---
+
 ## License
 
 MIT License - see [LICENSE](LICENSE) for details.

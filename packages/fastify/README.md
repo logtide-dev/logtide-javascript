@@ -144,6 +144,31 @@ For 5xx responses, the plugin also logs an error entry.
 
 ---
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+// AWS Lambda with @fastify/aws-lambda: wait before handing the answer back
+import awsLambdaFastify from '@fastify/aws-lambda';
+import { hub } from '@logtide/core';
+
+const run = awsLambdaFastify(app);
+export const handler = async (event, context) => {
+  try {
+    return await run(event, context);
+  } finally {
+    await hub.flush();
+  }
+};
+```
+
+Where the platform has `waitUntil`, pass it `hub.flush()` instead of awaiting.
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
+
 ## Exports
 
 ```typescript

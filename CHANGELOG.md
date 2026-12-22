@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **An outage is carried over instead of losing what was on its way** (behaviour change). A batch that cannot be sent stays first in line. The defaults are now `maxRetries` 30 (was 3), retry delays up to 10 s, `circuitBreakerResetMs` 10000 (was 30000) and `maxBufferSize` 20000 (was 10000), with a new `maxBufferBytes` of 16 MiB. A full buffer now drops the **oldest** entries (it dropped the newest).
+- **The flush timer runs only while something is waiting.** An idle client keeps nothing open, so a script can end without `close()` once its data has gone. Calling `init` again for the same target from a reloaded module sends what the old client held and removes its hooks. Nothing random is drawn when `@logtide/core` is imported, which Cloudflare Workers refuses.
 - `flush()` and `close()` wait at most `flushTimeoutMs` (10 s), and try once even with the breaker open.
 
 ### Added

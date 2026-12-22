@@ -115,11 +115,27 @@ tool.end();
 ## Limits
 
 - A stream span ends when the stream is read to the end, fails, is left with `break`, or its controller is aborted. A stream still open when the SDK is closed (`hub.close()`), or when Node runs out of work (`beforeExit`), is exported with what it had received, ending at its last chunk.
-- Nothing can be sent after `process.exit()` or an unhandled signal. Call `await hub.close()` before leaving, as for any span or log. With the default transport its flush timer keeps Node running, so `close()` is how a script ends anyway.
+- Nothing can be sent after `process.exit()` or an unhandled signal. Call `await hub.close()` before leaving, as for any span or log.
 - A call whose promise is never awaited records nothing.
 - `asResponse()` hands you the raw body, so the span has no usage or response details, also if you then `await` the same promise. Use `withResponse()` to get both.
 - At most 1000 calls can be open at once. Past that the oldest one is dropped without being exported, so calls that are never finished cannot pile up.
 - Not recorded: the legacy `completions` endpoint, the Assistants and Realtime APIs, batches, and reading back a background response.
+
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+import { hub } from '@logtide/core';
+
+context.waitUntil(hub.flush()); // or `await hub.flush()` before returning, without waitUntil
+```
+
+For a streamed answer, call it after the stream has been read to the end, or the span is not finished yet.
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
 
 ## License
 
