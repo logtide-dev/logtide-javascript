@@ -1,7 +1,6 @@
 import type { Breadcrumb, ClientOptions } from '@logtide/types';
 import { LogtideClient } from './client';
 import { Scope } from './scope';
-import { generateTraceId } from './utils/trace-id';
 import { resolveDSN } from './dsn';
 
 /**
@@ -31,14 +30,13 @@ function targetOf(options: ClientOptions): string | undefined {
 class Hub {
   private client: LogtideClient | null = null;
   private target: string | undefined;
-  private scope: Scope | undefined;
+  private globalScope: Scope;
 
-  /**
-   * Created at first use, not when the module is imported: some runtimes
-   * (Cloudflare Workers) refuse to draw random values outside a request.
-   */
-  private get globalScope(): Scope {
-    return (this.scope ??= new Scope(generateTraceId()));
+  constructor() {
+    // no trace id: a log outside any span must not be tied to the others of the
+    // process (and nothing random may be drawn at import, see Cloudflare Workers)
+    this.globalScope = new Scope('');
+    this.globalScope.ambient = true;
   }
 
   init(options: ClientOptions): LogtideClient {

@@ -36,8 +36,9 @@ describe('nothing is done when the module is imported', () => {
     expect(random).not.toHaveBeenCalled();
     expect(math).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-    expect(hub.getScope().traceId).toMatch(/^[0-9a-f]{32}$/);
-    expect(hub.getScope()).toBe(hub.getScope());
+    // the global scope has no trace of its own
+    expect(hub.getScope().traceId).toBe('');
+    expect(random).not.toHaveBeenCalled();
     await hub.close();
   });
 });

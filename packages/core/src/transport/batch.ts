@@ -28,6 +28,8 @@ export interface BatchTransportOptions {
   flushTimeoutMs?: number;
   /** Debug mode (default: false) */
   debug?: boolean;
+  /** Shared between transports of one client, so a refused key is warned about once. */
+  notices?: { auth: boolean };
 }
 
 export type BatchStats = Record<'logs' | 'spans', QueueStats>;
@@ -62,7 +64,7 @@ export class BatchTransport implements Transport {
       staleAfterMs: (options.requestTimeoutMs ?? 30000) + 5000,
     };
     this.flushTimeoutMs = options.flushTimeoutMs ?? 10000;
-    const notices = { auth: false };
+    const notices = options.notices ?? { auth: false };
     this.logs = new SendQueue((entries) => inner.sendLogs(entries), queue, 'logs', notices);
     this.spans = new SendQueue(
       (spans) => inner.sendSpans?.(spans) ?? Promise.resolve(),

@@ -63,21 +63,34 @@ function parseStackTrace(stack: string | undefined): StructuredStackFrame[] {
     }
   }
 
-  return frames;
+  // the contract wants the outermost call first, and keeps the outermost past the cap
+  return frames.reverse().slice(0, MAX_FRAMES);
 }
 
-export function serializeError(error: unknown): StructuredException {
+const MAX_FRAMES = 100;
+const MAX_CAUSES = 10;
+
+function describe(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function serializeError(error: unknown, seen = new Set<unknown>()): StructuredException {
+  seen.add(error);
   if (error instanceof Error) {
     const result: StructuredException = {
       type: error.name,
       message: error.message,
-      language: 'javascript',
+      language: 'nodejs',
       stacktrace: parseStackTrace(error.stack),
       raw: error.stack,
     };
 
-    if (error.cause) {
-      result.cause = serializeError(error.cause);
+    if (error.cause && !seen.has(error.cause) && seen.size <= MAX_CAUSES) {
+      result.cause = serializeError(error.cause, seen);
     }
 
     const errorMetadata: Record<string, unknown> = {};
@@ -99,7 +112,7 @@ export function serializeError(error: unknown): StructuredException {
   }
 
   if (typeof error === 'string') {
-    return { type: 'Error', message: error, language: 'javascript' };
+    return { type: 'Error', message: error, language: 'nodejs' };
   }
 
   if (typeof error === 'object' && error !== null) {
@@ -111,11 +124,11 @@ export function serializeError(error: unknown): StructuredException {
           : typeof obj.name === 'string'
             ? obj.name
             : 'Error',
-      message: typeof obj.message === 'string' ? obj.message : JSON.stringify(error),
-      language: 'javascript',
+      message: typeof obj.message === 'string' ? obj.message : describe(error),
+      language: 'nodejs',
       metadata: obj,
     };
   }
 
-  return { type: 'Error', message: String(error), language: 'javascript' };
+  return { type: 'Error', message: String(error), language: 'nodejs' };
 }

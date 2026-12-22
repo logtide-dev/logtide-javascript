@@ -74,7 +74,7 @@ export function traceHeadersFor(scope: {
   sampled?: boolean;
   traceState?: string;
 }): Record<string, string> {
-  if (!scope.spanId || /^0+$/.test(scope.spanId) || /^0+$/.test(scope.traceId)) return {};
+  if (!scope.traceId || !scope.spanId || /^0+$/.test(scope.spanId) || /^0+$/.test(scope.traceId)) return {};
   return {
     traceparent: createTraceparent(scope.traceId, scope.spanId, scope.sampled !== false),
     ...(scope.traceState ? { tracestate: scope.traceState } : {}),

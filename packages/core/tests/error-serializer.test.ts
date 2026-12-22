@@ -8,7 +8,7 @@ describe('serializeError', () => {
 
     expect(result.type).toBe('Error');
     expect(result.message).toBe('test error');
-    expect(result.language).toBe('javascript');
+    expect(result.language).toBe('nodejs');
     expect(result.raw).toBeDefined();
     expect(result.stacktrace).toBeDefined();
     expect(result.stacktrace!.length).toBeGreaterThan(0);

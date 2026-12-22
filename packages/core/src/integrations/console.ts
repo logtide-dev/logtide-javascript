@@ -1,4 +1,15 @@
 import type { Integration, Client } from '@logtide/types';
+import { snapshot } from '../utils/snapshot';
+
+/** How an argument reads in a breadcrumb; never throws into the caller's `console` call. */
+function text(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(snapshot(value)) ?? String(value);
+  } catch {
+    return '[unreadable]';
+  }
+}
 
 /** Console interception integration — captures console.* calls as logs and breadcrumbs. */
 export class ConsoleIntegration implements Integration {
@@ -32,9 +43,7 @@ export class ConsoleIntegration implements Integration {
       return (...args: unknown[]) => {
         original(...args);
 
-        const message = args
-          .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
-          .join(' ');
+        const message = args.map(text).join(' ');
 
         if (message.startsWith('[LogTide]')) return;
 

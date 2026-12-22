@@ -21,6 +21,7 @@ import { getActiveSpanContext } from './active-span';
 import { rateTraceState, shouldSampleTrace } from './utils/sampling';
 import { BreadcrumbBuffer } from './breadcrumb-buffer';
 import { serializeError } from './utils/error-serializer';
+import { fitMetadata, snapshot } from './utils/snapshot';
 import { generateTraceId } from './utils/trace-id';
 import { detectHostname } from './utils/hostname';
 import { LogtideHttpTransport } from './transport/logtide-http';
@@ -42,6 +43,7 @@ class DefaultTransport implements Transport {
 
   constructor(options: ClientOptions) {
     const dsn = resolveDSN(options);
+    const notices = { auth: false };
 
     this.logTransport = new BatchTransport({
       inner: new LogtideHttpTransport(dsn, { timeoutMs: options.requestTimeoutMs }),
@@ -52,6 +54,7 @@ class DefaultTransport implements Transport {
       maxBatchBytes: options.maxBatchBytes,
       flushTimeoutMs: options.flushTimeoutMs,
       requestTimeoutMs: options.requestTimeoutMs,
+      notices,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -74,6 +77,7 @@ class DefaultTransport implements Transport {
       maxBatchBytes: options.maxBatchBytes,
       flushTimeoutMs: options.flushTimeoutMs,
       requestTimeoutMs: options.requestTimeoutMs,
+      notices,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -167,6 +171,8 @@ export class LogtideClient implements IClient {
   private spanManager = new SpanManager();
   private globalBreadcrumbs: BreadcrumbBuffer;
   private integrations: Integration[] = [];
+  /** Spans run by `withSpan` that are still open, per scope, and what the scope had before. */
+  private running = new WeakMap<Scope, { traceId: string; spanId?: string; open: Span[] }>();
   private _isInitialized = false;
   private readonly _hostname: string | undefined;
 
@@ -235,39 +241,53 @@ export class LogtideClient implements IClient {
     // breadcrumbs (it crosses framework boundaries via casts, e.g. SvelteKit's
     // `event.locals`), fall back to the global buffer that integrations write
     // to via client.addBreadcrumb().
-    const breadcrumbs =
-      typeof scope?.getBreadcrumbs === 'function' ? scope.getBreadcrumbs() : this.globalBreadcrumbs.getAll();
+    const breadcrumbs = this.breadcrumbsFor(scope);
 
     // A span from an external tracer (OpenTelemetry) that is active right now
     // is the most precise correlation target.
     const active = getActiveSpanContext();
 
+    // copied now: what the application changes later does not belong to this log
+    const copy = (value: unknown): Record<string, unknown> => {
+      const taken = snapshot(value);
+      return taken && typeof taken === 'object' ? (taken as Record<string, unknown>) : {};
+    };
     const entry: InternalLogEntry = {
       service: this.resolveService(scope),
       level: level as LogLevel,
       message,
       time: new Date().toISOString(),
       ...(this._hostname ? { hostname: this._hostname } : {}),
-      metadata: {
+      metadata: fitMetadata({
         // SDK identity stamp (spec 003 §3); caller-provided `sdk` wins
         sdk: { name: SDK_NAME, version: SDK_VERSION },
         // End user of the scope (spec 003 §6); a `user` the caller passes wins
-        ...(scope?.user ? { user: scope.user } : {}),
+        ...(scope?.user ? { user: copy(scope.user) } : {}),
         // Servers up to 1.9.1 strip the top-level `hostname` from the ingest body and
         // only keep `metadata.hostname`; a `hostname` the caller passes wins
         ...(this._hostname ? { hostname: this._hostname } : {}),
-        ...metadata,
+        ...copy(metadata),
         ...(this.options.environment ? { environment: this.options.environment } : {}),
         ...(this.options.release ? { release: this.options.release } : {}),
-        ...(scope ? { tags: scope.tags, ...scope.extras } : {}),
-        ...(breadcrumbs.length > 0 ? { breadcrumbs } : {}),
-      },
-      trace_id: active?.traceId ?? scope?.traceId,
+        ...(scope ? { tags: copy(scope.tags), ...copy(scope.extras) } : {}),
+        ...(breadcrumbs.length > 0 ? { breadcrumbs: snapshot(breadcrumbs) } : {}),
+      }),
+      // outside any span there is no trace: none is made up
+      trace_id: active?.traceId ?? (scope?.traceId || undefined),
       span_id: active?.spanId ?? scope?.spanId,
       session_id: scope?.sessionId,
     };
 
     this.transport.sendLogs([entry]);
+  }
+
+  private breadcrumbsFor(scope?: Scope): Breadcrumb[] {
+    const own = typeof scope?.getBreadcrumbs === 'function' ? scope.getBreadcrumbs() : undefined;
+    if (!own) return this.globalBreadcrumbs.getAll();
+    if (!scope!.ambient) return own;
+    // integrations (console) write to the client; `hub.addBreadcrumb` writes to both
+    const all = new Set([...this.globalBreadcrumbs.getAll(), ...own]);
+    return [...all].sort((a, b) => a.timestamp - b.timestamp).slice(-(this.options.maxBreadcrumbs ?? 100));
   }
 
   captureError(
@@ -380,7 +400,7 @@ export class LogtideClient implements IClient {
   ): Span {
     return this.startSpan({
       name,
-      traceId: scope.traceId,
+      traceId: scope.traceId || undefined,
       parentSpanId: scope.spanId,
       attributes,
       kind: options?.kind,
@@ -409,12 +429,20 @@ export class LogtideClient implements IClient {
     fn: (span: Span) => T,
     options?: { attributes?: SpanAttributes; kind?: SpanKind; links?: SpanLink[] },
   ): T {
-    const previous = scope.spanId;
+    let state = this.running.get(scope);
+    if (!state) this.running.set(scope, (state = { traceId: scope.traceId, spanId: scope.spanId, open: [] }));
     const span = this.startChildSpan(name, scope, options?.attributes, options);
+    state.open.push(span);
+    scope.traceId = span.traceId;
     scope.spanId = span.spanId;
 
     const done = (error?: unknown, failed = false): void => {
-      scope.spanId = previous;
+      // spans on a shared scope can end in any order: back to what is still open
+      state.open.splice(state.open.indexOf(span), 1);
+      const current = state.open[state.open.length - 1];
+      scope.traceId = current?.traceId ?? state.traceId;
+      scope.spanId = current?.spanId ?? state.spanId;
+      if (!current) this.running.delete(scope);
       if (failed) this.finishSpan(span.spanId, 'error', { exception: error });
       else this.finishSpan(span.spanId, 'ok');
     };
