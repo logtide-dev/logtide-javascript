@@ -203,8 +203,8 @@ function parseNodeStackTrace(stack: string | undefined): StructuredStackFrame[] 
     }
   }
 
-  // outermost call first
-  return frames.reverse().slice(0, 100);
+  // innermost first, as the stack is written; past 100 the outermost go
+  return frames.slice(0, 100);
 }
 
 /**

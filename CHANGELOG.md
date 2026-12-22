@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every log outside a span carried the same trace id for the whole process** (behaviour change). Such a log now has none, and each span or AI call started without a parent is a trace of its own. `hub.getScope().traceId` is empty.
 - **`@logtide/sdk-node` middleware** left an incoming trace id on the client, so it stuck to later logs of other requests. It now belongs to its request only.
 - **Logs are copied when captured**: tags, user, extras, metadata and breadcrumbs changed afterwards no longer show on earlier logs. Maps and sets are written as their contents, functions and binary data are described, and a metadata field over 10 KiB (or an entry over 100 KiB) is trimmed and marked `_truncated`.
-- Exceptions are reported with language `nodejs` (was `javascript`) and stack frames outermost first, at most 100, with at most 10 causes.
+- Exceptions are reported with language `nodejs` (was `javascript`). Stack frames keep their order, the throwing line first; only the first 100 are sent, with at most 10 causes.
 - Console capture records breadcrumbs, not logs; those breadcrumbs now also appear on logs sent through `hub`. A `console` call with a circular object or a bigint no longer throws.
 - A refused API key is warned about once, not once for logs and once for spans.
 - **A server outage could stop log delivery for good.** After the circuit breaker opened, the whole backlog went out in one request, LogTide refused more than 1000 logs with a 400, the batch was lost and the breaker opened again. Requests now carry at most 1000 logs or spans and 5 MiB, one at a time and in order.

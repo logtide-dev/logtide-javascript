@@ -164,22 +164,47 @@ describe('a log is a copy taken at capture', () => {
     const exception = (logs[0].metadata as any).exception;
     expect(JSON.stringify(exception).length).toBeLessThanOrEqual(10_240);
     expect(exception.message).toHaveLength(100);
-    expect(exception.stacktrace[0].function).toBe('fn299');
+    // what is dropped for size is the outermost end
+    expect(exception.stacktrace[0].function).toBe('fn0');
   });
 });
 
 describe('exceptions', () => {
-  it('are nodejs, frames outermost first, at most 100 of them', () => {
+  /** The line that throws, more than 100 calls deep. */
+  const thrownDeep = () => {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 300;
+    const throwingLine = () => {
+      throw new Error('deep');
+    };
+    const down = (n: number): never => (n === 0 ? throwingLine() : down(n - 1));
+    try {
+      return down(150);
+    } catch (error) {
+      return error as Error;
+    } finally {
+      Error.stackTraceLimit = limit;
+    }
+  };
+
+  it('keep the throwing line at stacktrace[0], also more than 100 calls deep', () => {
+    const frames = serializeError(thrownDeep()).stacktrace!;
+    expect(frames).toHaveLength(100);
+    expect(frames[0].function).toContain('throwingLine');
+    expect(frames[1].function).toContain('down');
+  });
+
+  it('are nodejs, frames innermost first as published, at most 100 of them', () => {
     const error = new Error('x');
     error.stack = `Error: x\n    at inner (/a.js:1:1)\n    at outer (/b.js:2:2)`;
     const out = serializeError(error);
     expect(out.language).toBe('nodejs');
-    expect(out.stacktrace!.map((f) => f.function)).toEqual(['outer', 'inner']);
+    expect(out.stacktrace!.map((f) => f.function)).toEqual(['inner', 'outer']);
     expect(serializeError('s').language).toBe('nodejs');
     expect(serializeError({ message: 'o' }).language).toBe('nodejs');
     error.stack = `Error: x\n${Array.from({ length: 150 }, (_, i) => `    at f${i} (/a.js:1:1)`).join('\n')}`;
     const long = serializeError(error).stacktrace!;
-    expect([long.length, long[0].function]).toEqual([100, 'f149']);
+    expect([long.length, long[0].function, long[99].function]).toEqual([100, 'f0', 'f99']);
   });
 
   it('follow at most 10 causes and stop on a cycle', () => {

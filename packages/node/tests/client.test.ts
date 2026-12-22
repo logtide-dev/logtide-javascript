@@ -437,11 +437,18 @@ describe('LogTideClient', () => {
 
       const serialized = serializeError(error);
 
-      // outermost call first
+      // innermost call first, as published
       expect(serialized.stacktrace).toEqual([
-        { function: 'processRequest', file: '/app/src/server.ts', line: 128, column: 10 },
         { function: 'handleRequest', file: '/app/src/api.ts', line: 42, column: 15 },
+        { function: 'processRequest', file: '/app/src/server.ts', line: 128, column: 10 },
       ]);
+    });
+
+    it('keeps the throwing line first and at most 100 frames', () => {
+      const error = new Error('deep');
+      error.stack = `Error: deep\n${Array.from({ length: 150 }, (_, i) => `    at f${i} (/a.js:1:1)`).join('\n')}`;
+      const frames = serializeError(error).stacktrace!;
+      expect([frames.length, frames[0].function, frames[99].function]).toEqual([100, 'f0', 'f99']);
     });
 
     it('should include Node.js error properties in metadata', () => {

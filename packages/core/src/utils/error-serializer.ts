@@ -63,8 +63,9 @@ function parseStackTrace(stack: string | undefined): StructuredStackFrame[] {
     }
   }
 
-  // the contract wants the outermost call first, and keeps the outermost past the cap
-  return frames.reverse().slice(0, MAX_FRAMES);
+  // innermost first, as the stack is written: the server groups errors by the first
+  // frames and opens the first one. Past the cap the outermost ones go.
+  return frames.slice(0, MAX_FRAMES);
 }
 
 const MAX_FRAMES = 100;

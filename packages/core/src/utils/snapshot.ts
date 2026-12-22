@@ -67,7 +67,7 @@ function shrink(value: unknown): unknown {
 }
 
 function trim(key: string, value: any): unknown {
-  // breadcrumbs lose the oldest; an exception keeps being one, without the raw text and the innermost frames
+  // breadcrumbs lose the oldest; an exception keeps being one, without the raw text and the outermost frames
   if (key === 'breadcrumbs' && Array.isArray(value)) {
     const kept = [...value];
     while (kept.length > 0 && size(kept) > MAX_FIELD) kept.splice(0, Math.ceil(kept.length / 10));
