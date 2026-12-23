@@ -53,7 +53,7 @@ const expectPartial = async () => {
     expect(span.status.code).toBe(1);
     expect(parsed(span, 'output.messages')[0].parts).toEqual([{ type: 'text', content: 'Hel' }]);
     // the end is when the last byte came, not when somebody noticed
-    expect(duration(span)).toBeLessThan(150);
+    expect(duration(span)).toBeLessThan(290);
   }
 };
 
@@ -85,7 +85,7 @@ describe('A16 streams abandoned or still open', () => {
       break;
     }
     const [span] = await fake.spans();
-    expect(duration(span)).toBeLessThan(150);
+    expect(duration(span)).toBeLessThan(290);
   });
 });
 

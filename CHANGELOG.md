@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-23
+
+### Fixed
+
+- **`@logtide/nextjs` accepts `@logtide/opentelemetry` 0.15.** Its peer range stopped at 0.14, so npm installed the older version, without the delivery fixes of 0.15.0, next to it.
+
 ## [0.15.0] - 2026-12-23
 
 ### Fixed
