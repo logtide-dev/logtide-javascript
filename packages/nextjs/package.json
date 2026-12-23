@@ -1,6 +1,6 @@
 {
   "name": "@logtide/nextjs",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "description": "LogTide SDK integration for Next.js â€” auto error capture, request tracing, and performance spans",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -69,7 +69,7 @@
   "peerDependencies": {
     "next": ">=14.0.0",
     "react": ">=18.0.0",
-    "@logtide/opentelemetry": "^0.14.0"
+    "@logtide/opentelemetry": ">=0.14.0 <1.0.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.0",
