@@ -138,6 +138,25 @@ For 5xx responses (e.g. from Hono's error handler), the middleware also logs an 
 
 ---
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+import { hub } from '@logtide/core';
+
+// register it before logtide(), so it runs after the request span has ended
+app.use('*', async (c, next) => {
+  await next();
+  c.executionCtx.waitUntil(hub.flush()); // Cloudflare Workers, Vercel
+});
+app.use('*', logtide({ dsn, service: 'my-worker' }));
+```
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
+
 ## Exports
 
 ```typescript

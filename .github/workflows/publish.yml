@@ -320,6 +320,19 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_SECRET }}
 
+      # A new name on npm, and last on purpose: if the token may not create it,
+      # every other package has already been published
+      - name: Publish @logtide/ai
+        working-directory: packages/ai
+        # Tolerate re-publishing an existing version; fail loudly on anything else
+        run: |
+          set -o pipefail
+          pnpm publish --no-git-checks --access public 2>&1 | tee publish.log || {
+            grep -qiE "previously published|cannot publish over" publish.log && echo "already published, skipping" || exit 1
+          }
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_SECRET }}
+
       - name: Create publish summary
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
@@ -331,6 +344,8 @@ jobs:
           echo "|---------|-----------------|" >> $GITHUB_STEP_SUMMARY
           echo "| @logtide/types | \`npm i @logtide/types@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| @logtide/core | \`npm i @logtide/core@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| @logtide/ai | \`npm i @logtide/ai@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| @logtide/opentelemetry | \`npm i @logtide/opentelemetry@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| @logtide/browser | \`npm i @logtide/browser@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| @logtide/sdk-node | \`npm i @logtide/sdk-node@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| @logtide/express | \`npm i @logtide/express@${VERSION}\` |" >> $GITHUB_STEP_SUMMARY

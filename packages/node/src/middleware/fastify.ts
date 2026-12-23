@@ -32,8 +32,16 @@ const logTidePlugin: FastifyPluginCallback<FastifyMiddlewareOptions> = (
     skipHealthCheck = true,
   } = options;
 
+  // each request's own trace: never left behind on the client
+  const traces = new WeakMap<FastifyRequest, { traceId: string | null }>();
+  const inRequest = <T>(request: FastifyRequest, fn: () => T): T => {
+    let trace = traces.get(request);
+    if (!trace) traces.set(request, (trace = { traceId: client.getTraceId() }));
+    return client.runInRequest(trace, fn);
+  };
+
   // Request hook - log incoming requests
-  fastify.addHook('onRequest', async (request: FastifyRequest) => {
+  const onRequest = (request: FastifyRequest) => {
     // Skip paths
     if (skipHealthCheck && (request.url === '/health' || request.url === '/healthz')) {
       return;
@@ -43,8 +51,8 @@ const logTidePlugin: FastifyPluginCallback<FastifyMiddlewareOptions> = (
       return;
     }
 
-    // Trace ID from traceparent, then X-Trace-ID, or the current context
-    const traceId = resolveInboundTraceId(request.headers) || client.getTraceId();
+    // Trace ID from traceparent, then X-Trace-ID
+    const traceId = resolveInboundTraceId(request.headers);
 
     if (traceId) {
       client.setTraceId(traceId);
@@ -72,6 +80,18 @@ const logTidePlugin: FastifyPluginCallback<FastifyMiddlewareOptions> = (
 
       client.info(serviceName, `${request.method} ${request.url}`, metadata);
     }
+  };
+
+  // hooks with `done`, so that what follows runs inside the request's context
+  fastify.addHook('onRequest', (request, _reply, done) => {
+    inRequest(request, () => {
+      onRequest(request);
+      done();
+    });
+  });
+  // and again after the body has been read, which loses the context
+  fastify.addHook('preHandler', (request, _reply, done) => {
+    inRequest(request, () => done());
   });
 
   // Response hook - log responses
@@ -101,19 +121,21 @@ const logTidePlugin: FastifyPluginCallback<FastifyMiddlewareOptions> = (
         metadata.responseHeaders = reply.getHeaders();
       }
 
-      client.log({
-        service: serviceName,
-        level,
-        message: `${request.method} ${request.url} ${reply.statusCode} (${duration}ms)`,
-        metadata,
-      });
+      inRequest(request, () =>
+        client.log({
+          service: serviceName,
+          level,
+          message: `${request.method} ${request.url} ${reply.statusCode} (${duration}ms)`,
+          metadata,
+        }),
+      );
     }
   });
 
   // Error hook - log errors
-  fastify.addHook('onError', async (_request: FastifyRequest, _reply: FastifyReply, error: Error) => {
+  fastify.addHook('onError', async (request: FastifyRequest, _reply: FastifyReply, error: Error) => {
     if (logErrors) {
-      client.error(serviceName, `Request error: ${error.message}`, error);
+      inRequest(request, () => client.error(serviceName, `Request error: ${error.message}`, error));
     }
   });
 

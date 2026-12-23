@@ -38,7 +38,7 @@ describe('Fastify + @logtide/sdk-node smoke test', () => {
     const res = await fetch(`http://127.0.0.1:${appPort}/test-log`);
     expect(res.status).toBe(200);
 
-    const logs = await waitForLogs(mockUrl, 1);
+    const logs = await waitForLogs(mockUrl, 3); // request, manual or error, response: sent one request after another
     expect(logs.length).toBeGreaterThanOrEqual(1);
 
     const manualLog = logs.find((l) => l.message === 'manual log from fastify');
@@ -50,7 +50,7 @@ describe('Fastify + @logtide/sdk-node smoke test', () => {
   it('should log request and response via plugin', async () => {
     await fetch(`http://127.0.0.1:${appPort}/test-log`);
 
-    const logs = await waitForLogs(mockUrl, 2);
+    const logs = await waitForLogs(mockUrl, 3); // request, manual or error, response: sent one request after another
 
     // Should have a request log
     const requestLog = logs.find((l) => l.message?.includes('GET /test-log') && !l.message?.includes('200'));
@@ -65,7 +65,7 @@ describe('Fastify + @logtide/sdk-node smoke test', () => {
     const res = await fetch(`http://127.0.0.1:${appPort}/test-error`);
     expect(res.status).toBe(500);
 
-    const logs = await waitForLogs(mockUrl, 1);
+    const logs = await waitForLogs(mockUrl, 3); // request, manual or error, response: sent one request after another
     const errorLog = logs.find((l) => l.level === 'error');
     expect(errorLog).toBeDefined();
     expect(errorLog!.service).toBe('test-fastify');
@@ -74,7 +74,7 @@ describe('Fastify + @logtide/sdk-node smoke test', () => {
   it('should include metadata in manual logs', async () => {
     await fetch(`http://127.0.0.1:${appPort}/test-log`);
 
-    const logs = await waitForLogs(mockUrl, 1);
+    const logs = await waitForLogs(mockUrl, 3); // request, manual or error, response: sent one request after another
     const log = logs.find((l) => l.message === 'manual log from fastify');
     expect(log).toBeDefined();
     expect(log!.metadata).toBeDefined();

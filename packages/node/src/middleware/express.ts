@@ -38,12 +38,11 @@ export function logTideMiddleware(options: ExpressMiddlewareOptions) {
     }
 
     const startTime = Date.now();
-    const traceId = resolveInboundTraceId(req.headers) || client.getTraceId();
-
-    // Set trace ID in client context
-    if (traceId) {
-      client.setTraceId(traceId);
-    }
+    // this request's own trace: never left behind on the client
+    const request = { traceId: client.getTraceId() };
+    const inRequest = <T>(fn: () => T): T => client.runInRequest(request, fn);
+    const inbound = resolveInboundTraceId(req.headers);
+    if (inbound) inRequest(() => client.setTraceId(inbound));
 
     // Log incoming request
     if (logRequests) {
@@ -63,7 +62,7 @@ export function logTideMiddleware(options: ExpressMiddlewareOptions) {
         metadata.body = req.body;
       }
 
-      client.info(serviceName, `${req.method} ${req.path}`, metadata);
+      inRequest(() => client.info(serviceName, `${req.method} ${req.path}`, metadata));
     }
 
     // Capture original end function
@@ -87,12 +86,14 @@ export function logTideMiddleware(options: ExpressMiddlewareOptions) {
           metadata.responseHeaders = res.getHeaders();
         }
 
-        client.log({
-          service: serviceName,
-          level,
-          message: `${req.method} ${req.path} ${res.statusCode} (${duration}ms)`,
-          metadata,
-        });
+        inRequest(() =>
+          client.log({
+            service: serviceName,
+            level,
+            message: `${req.method} ${req.path} ${res.statusCode} (${duration}ms)`,
+            metadata,
+          }),
+        );
       }
 
       // Call original end
@@ -105,13 +106,13 @@ export function logTideMiddleware(options: ExpressMiddlewareOptions) {
     // Error handling
     const errorHandler = (error: Error) => {
       if (logErrors) {
-        client.error(serviceName, `Request error: ${error.message}`, error);
+        inRequest(() => client.error(serviceName, `Request error: ${error.message}`, error));
       }
     };
 
     res.on('error', errorHandler);
 
-    next();
+    inRequest(() => next());
   };
 }
 

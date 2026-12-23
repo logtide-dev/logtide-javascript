@@ -23,7 +23,7 @@ export class CircuitBreaker {
     this.failureCount++;
     this.lastFailureTime = Date.now();
 
-    if (this.failureCount >= this.threshold) {
+    if (this.threshold > 0 && this.failureCount >= this.threshold) {
       this.state = CircuitState.OPEN;
     }
   }
@@ -44,6 +44,12 @@ export class CircuitBreaker {
 
     // HALF_OPEN - allow one attempt
     return true;
+  }
+
+  /** How long an open breaker still refuses attempts. */
+  remainingMs(): number {
+    if (this.state !== CircuitState.OPEN || this.lastFailureTime === null) return 0;
+    return Math.max(0, this.lastFailureTime + this.resetMs - Date.now());
   }
 
   getState(): string {

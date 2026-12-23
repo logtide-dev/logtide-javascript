@@ -10,6 +10,7 @@ export default defineConfig({
       'packages/hono',
       'packages/elysia',
       'packages/angular',
+      'packages/ai',
     ],
   },
 });

@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
+import { BatchTransport, LogtideHttpTransport } from '@logtide/core';
 
 // ==================== Types ====================
 
@@ -111,62 +113,6 @@ export interface StreamOptions {
   onError?: (error: Error) => void;
 }
 
-// ==================== Circuit Breaker ====================
-
-enum CircuitState {
-  CLOSED = 'CLOSED',
-  OPEN = 'OPEN',
-  HALF_OPEN = 'HALF_OPEN',
-}
-
-class CircuitBreaker {
-  private state: CircuitState = CircuitState.CLOSED;
-  private failureCount = 0;
-  private lastFailureTime: number | null = null;
-
-  constructor(
-    private threshold: number,
-    private resetMs: number,
-  ) {}
-
-  recordSuccess() {
-    this.failureCount = 0;
-    this.state = CircuitState.CLOSED;
-  }
-
-  recordFailure() {
-    this.failureCount++;
-    this.lastFailureTime = Date.now();
-
-    if (this.failureCount >= this.threshold) {
-      this.state = CircuitState.OPEN;
-    }
-  }
-
-  canAttempt(): boolean {
-    if (this.state === CircuitState.CLOSED) {
-      return true;
-    }
-
-    if (this.state === CircuitState.OPEN) {
-      const now = Date.now();
-      if (this.lastFailureTime && now - this.lastFailureTime >= this.resetMs) {
-        this.state = CircuitState.HALF_OPEN;
-        return true;
-      }
-      return false;
-    }
-
-    // HALF_OPEN state - allow one attempt
-    return true;
-  }
-
-  getState(): CircuitState {
-    return this.state;
-  }
-}
-
-
 // ==================== Structured Exception Types ====================
 
 export interface StructuredStackFrame {
@@ -257,13 +203,15 @@ function parseNodeStackTrace(stack: string | undefined): StructuredStackFrame[] 
     }
   }
 
-  return frames;
+  // innermost first, as the stack is written; past 100 the outermost go
+  return frames.slice(0, 100);
 }
 
 /**
  * Serialize an error into the StructuredException format
  */
-export function serializeError(error: unknown): StructuredException {
+export function serializeError(error: unknown, seen = new Set<unknown>()): StructuredException {
+  seen.add(error);
   if (error instanceof Error) {
     const result: StructuredException = {
       type: error.name,
@@ -274,8 +222,8 @@ export function serializeError(error: unknown): StructuredException {
     };
 
     // Handle error.cause (Node.js 16.9+)
-    if (error.cause) {
-      result.cause = serializeError(error.cause);
+    if (error.cause && !seen.has(error.cause) && seen.size <= 10) {
+      result.cause = serializeError(error.cause, seen);
     }
 
     // Extract additional error properties as metadata
@@ -332,33 +280,21 @@ export function serializeError(error: unknown): StructuredException {
 export class LogTideClient {
   private apiUrl: string;
   private apiKey: string;
-  private batchSize: number;
-  private flushInterval: number;
-  private maxBufferSize: number;
-  private maxRetries: number;
-  private retryDelayMs: number;
   private enableMetrics: boolean;
   private debugMode: boolean;
   private globalMetadata: Record<string, unknown>;
   private autoTraceId: boolean;
 
-  private buffer: InternalLogEntry[] = [];
-  private timer: NodeJS.Timeout | null = null;
-  private circuitBreaker: CircuitBreaker;
-
-  // Metrics
-  private metrics: ClientMetrics = {
-    logsSent: 0,
-    logsDropped: 0,
-    errors: 0,
-    retries: 0,
-    avgLatencyMs: 0,
-    circuitBreakerTrips: 0,
-  };
+  /** Batching, retries and the circuit breaker are those of `@logtide/core`. */
+  private transport: BatchTransport;
   private latencies: number[] = [];
+  /** Counters at the last `resetMetrics()`. */
+  private baseline = { sent: 0, dropped: 0, errors: 0, retries: 0, circuitBreakerTrips: 0 };
 
   // Context tracking
   private currentTraceId: string | null = null;
+  /** The trace of the request being served: it must not stick to the rest of the process. */
+  private requests = new AsyncLocalStorage<{ traceId: string | null }>();
 
   // Console interception
   private consoleInterceptOptions: ConsoleInterceptOptions | null = null;
@@ -376,20 +312,10 @@ export class LogTideClient {
   constructor(options: LogTideClientOptions) {
     this.apiUrl = options.apiUrl.replace(/\/$/, '');
     this.apiKey = options.apiKey;
-    this.batchSize = options.batchSize || 100;
-    this.flushInterval = options.flushInterval || 5000;
-    this.maxBufferSize = options.maxBufferSize || 10000;
-    this.maxRetries = options.maxRetries || 3;
-    this.retryDelayMs = options.retryDelayMs || 1000;
     this.enableMetrics = options.enableMetrics ?? true;
     this.debugMode = options.debug ?? false;
     this.globalMetadata = options.globalMetadata || {};
     this.autoTraceId = options.autoTraceId ?? false;
-
-    this.circuitBreaker = new CircuitBreaker(
-      options.circuitBreakerThreshold || 5,
-      options.circuitBreakerResetMs || 30000,
-    );
 
     // Initialize payload limits with defaults
     this.payloadLimits = {
@@ -399,7 +325,22 @@ export class LogTideClient {
       truncationMarker: options.payloadLimits?.truncationMarker ?? '...[TRUNCATED]',
     };
 
-    this.startFlushTimer();
+    // no value here means the transport's default
+    const http = new LogtideHttpTransport({ apiUrl: this.apiUrl, apiKey: this.apiKey });
+    this.transport = new BatchTransport({
+      inner: {
+        sendLogs: (logs) => this.timed(() => http.sendLogs(logs)),
+        flush: async () => {},
+      },
+      batchSize: options.batchSize || undefined,
+      flushInterval: options.flushInterval || undefined,
+      maxBufferSize: options.maxBufferSize || undefined,
+      maxRetries: options.maxRetries,
+      retryDelayMs: options.retryDelayMs || undefined,
+      circuitBreakerThreshold: options.circuitBreakerThreshold,
+      circuitBreakerResetMs: options.circuitBreakerResetMs || undefined,
+      debug: this.debugMode,
+    });
 
     // Start console interception if configured
     if (options.interceptConsole?.enabled) {
@@ -413,27 +354,32 @@ export class LogTideClient {
    * Set trace ID for subsequent logs
    */
   setTraceId(traceId: string | null) {
-    this.currentTraceId = traceId;
+    const request = this.requests.getStore();
+    if (request) request.traceId = traceId;
+    else this.currentTraceId = traceId;
   }
 
   /**
    * Get current trace ID
    */
   getTraceId(): string | null {
-    return this.currentTraceId;
+    const request = this.requests.getStore();
+    return request ? request.traceId : this.currentTraceId;
   }
 
   /**
    * Execute function with a specific trace ID context
    */
   withTraceId<T>(traceId: string, fn: () => T): T {
-    const previousTraceId = this.currentTraceId;
-    this.currentTraceId = traceId;
-    try {
-      return fn();
-    } finally {
-      this.currentTraceId = previousTraceId;
-    }
+    return this.requests.run({ traceId }, fn);
+  }
+
+  /**
+   * Run one request's work with its own trace ID, as the middlewares do:
+   * `setTraceId` inside it changes this request only.
+   */
+  runInRequest<T>(request: { traceId: string | null }, fn: () => T): T {
+    return this.requests.run(request, fn);
   }
 
   /**
@@ -690,7 +636,12 @@ export class LogTideClient {
    * Ensure log entry doesn't exceed max size
    */
   private enforceMaxLogSize(entry: InternalLogEntry): InternalLogEntry {
-    const serialized = JSON.stringify(entry);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(entry);
+    } catch {
+      return entry;
+    }
     if (serialized.length <= this.payloadLimits.maxLogSize) {
       return entry;
     }
@@ -715,31 +666,29 @@ export class LogTideClient {
 
   // ==================== Logging Methods ====================
 
-  private startFlushTimer() {
-    this.timer = setInterval(() => {
-      this.flush();
-    }, this.flushInterval);
+  private async timed(send: () => Promise<void>): Promise<void> {
+    const startTime = Date.now();
+    await send();
+    if (!this.enableMetrics) return;
+    this.latencies.push(Date.now() - startTime);
+    if (this.latencies.length > 100) this.latencies.shift();
   }
 
   log(entry: LogEntry) {
-    // Check buffer size limit
-    if (this.buffer.length >= this.maxBufferSize) {
-      this.metrics.logsDropped++;
-      if (this.debugMode) {
-        console.warn(`[LogTide] Buffer full, dropping log: ${entry.message}`);
-      }
-      return;
-    }
-
     // Determine trace_id: use entry's trace_id, current context, or auto-generate if enabled
-    const traceId = entry.trace_id || this.currentTraceId || (this.autoTraceId ? randomUUID() : undefined);
+    const traceId = entry.trace_id || this.getTraceId() || (this.autoTraceId ? randomUUID() : undefined);
 
     // Merge and process metadata (applies truncation, exclusion, base64 removal)
     const mergedMetadata = {
       ...this.globalMetadata,
       ...entry.metadata,
     };
-    const processedMetadata = this.processMetadata(mergedMetadata);
+    let processedMetadata: Record<string, unknown> | undefined = mergedMetadata;
+    try {
+      processedMetadata = this.processMetadata(mergedMetadata);
+    } catch {
+      // a cycle or a value that cannot be read: the transport deals with it
+    }
 
     let internalEntry: InternalLogEntry = {
       ...entry,
@@ -751,11 +700,7 @@ export class LogTideClient {
     // Enforce max log size
     internalEntry = this.enforceMaxLogSize(internalEntry);
 
-    this.buffer.push(internalEntry);
-
-    if (this.buffer.length >= this.batchSize) {
-      this.flush();
-    }
+    void this.transport.sendLogs([internalEntry]);
   }
 
   debug(service: string, message: string, metadata?: Record<string, unknown>) {
@@ -796,87 +741,9 @@ export class LogTideClient {
 
   // ==================== Flush with Retry & Circuit Breaker ====================
 
+  /** Send what is buffered; gives up after 10 s or when the server cannot be reached. */
   async flush() {
-    if (this.buffer.length === 0) return;
-
-    // Check circuit breaker
-    if (!this.circuitBreaker.canAttempt()) {
-      this.metrics.circuitBreakerTrips++;
-      if (this.debugMode) {
-        console.warn('[LogTide] Circuit breaker OPEN, skipping flush');
-      }
-      return;
-    }
-
-    const logs = [...this.buffer];
-    this.buffer = [];
-
-    const startTime = Date.now();
-    let lastError: Error | null = null;
-
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      try {
-        const response = await fetch(`${this.apiUrl}/api/v1/ingest`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-Key': this.apiKey,
-          },
-          body: JSON.stringify({ logs }),
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          throw new Error(`HTTP ${response.status}: ${errorText}`);
-        }
-
-        // Success
-        this.circuitBreaker.recordSuccess();
-        this.metrics.logsSent += logs.length;
-
-        if (this.enableMetrics) {
-          const latency = Date.now() - startTime;
-          this.latencies.push(latency);
-          if (this.latencies.length > 100) {
-            this.latencies.shift();
-          }
-          this.metrics.avgLatencyMs =
-            this.latencies.reduce((a, b) => a + b, 0) / this.latencies.length;
-        }
-
-        if (this.debugMode) {
-          console.log(`[LogTide] Sent ${logs.length} logs successfully`);
-        }
-
-        return;
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        this.metrics.errors++;
-
-        if (attempt < this.maxRetries) {
-          this.metrics.retries++;
-          const delay = this.retryDelayMs * Math.pow(2, attempt);
-          if (this.debugMode) {
-            console.warn(
-              `[LogTide] Retry ${attempt + 1}/${this.maxRetries} after ${delay}ms: ${lastError.message}`,
-            );
-          }
-          await this.sleep(delay);
-        }
-      }
-    }
-
-    // All retries failed - drop logs to prevent infinite retry loop
-    this.circuitBreaker.recordFailure();
-    this.metrics.logsDropped += logs.length;
-
-    if (this.debugMode) {
-      console.error(`[LogTide] Failed to send ${logs.length} logs after ${this.maxRetries} retries, dropping them:`, lastError);
-    }
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    await this.transport.flush();
   }
 
   // ==================== Query Methods ====================
@@ -996,34 +863,34 @@ export class LogTideClient {
   // ==================== Metrics ====================
 
   getMetrics(): ClientMetrics {
-    return { ...this.metrics };
+    const now = this.transport.getStats().logs;
+    const base = this.baseline;
+    const latencies = this.latencies;
+    return {
+      logsSent: now.sent - base.sent,
+      logsDropped: now.dropped - base.dropped,
+      errors: now.errors - base.errors,
+      retries: now.retries - base.retries,
+      avgLatencyMs: latencies.length ? latencies.reduce((a, b) => a + b, 0) / latencies.length : 0,
+      circuitBreakerTrips: now.circuitBreakerTrips - base.circuitBreakerTrips,
+    };
   }
 
   resetMetrics() {
-    this.metrics = {
-      logsSent: 0,
-      logsDropped: 0,
-      errors: 0,
-      retries: 0,
-      avgLatencyMs: 0,
-      circuitBreakerTrips: 0,
-    };
+    this.baseline = this.transport.getStats().logs;
     this.latencies = [];
   }
 
   getCircuitBreakerState(): string {
-    return this.circuitBreaker.getState();
+    return this.transport.getCircuitState();
   }
 
   // ==================== Cleanup ====================
 
   async close() {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
     this.stopConsoleInterception();
     await this.flush();
+    this.transport.destroy();
   }
 }
 

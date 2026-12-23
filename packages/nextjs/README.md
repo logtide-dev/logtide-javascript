@@ -198,6 +198,24 @@ export default function Layout({ children }) {
 
 ---
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+// in a route handler or server action (Next.js 15.1 or newer)
+import { after } from 'next/server';
+import { hub } from '@logtide/core';
+
+after(() => hub.flush());
+```
+
+On older versions use `waitUntil(hub.flush())` from `@vercel/functions` or your platform's equivalent.
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
+
 ## Exports
 
 ```typescript

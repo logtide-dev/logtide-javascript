@@ -30,6 +30,8 @@ export interface StartSpanOptions {
 export interface FinishSpanOptions {
   extraAttributes?: SpanAttributes;
   events?: SpanEvent[];
+  /** When the work really ended, in milliseconds since the epoch. Default: now. */
+  endTime?: number;
   /** Rename the span, for example once the route template is known. */
   name?: string;
   /** Reason shown with an `error` status. */
@@ -76,7 +78,7 @@ export class SpanManager {
     const span = this.activeSpans.get(spanId);
     if (!span) return undefined;
 
-    span.endTime = nowMs();
+    span.endTime = options?.endTime ?? nowMs();
     span.status = status;
 
     if (options) {

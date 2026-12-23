@@ -1,6 +1,6 @@
 {
   "name": "@logtide/sdk-node",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "description": "Official Node.js SDK for LogTide (logtide.dev) - Self-hosted log management with advanced features: retry logic, circuit breaker, query API, live streaming, and middleware support",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -69,6 +69,9 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@logtide/core": "workspace:*"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

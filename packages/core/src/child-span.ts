@@ -2,7 +2,7 @@ import type { Span, SpanAttributes, SpanKind, SpanLink, SpanStatus } from '@logt
 import type { FinishSpanOptions } from './span-manager';
 import { hub } from './hub';
 import type { Scope } from './scope';
-import { generateSpanId } from './utils/trace-id';
+import { generateSpanId, generateTraceId } from './utils/trace-id';
 import { nowMs } from './utils/clock';
 
 /**
@@ -19,7 +19,7 @@ export function startChildSpan(
   const client = hub.getClient();
   if (!client) {
     return {
-      traceId: scope.traceId,
+      traceId: scope.traceId || generateTraceId(),
       spanId: generateSpanId(),
       parentSpanId: scope.spanId,
       name,

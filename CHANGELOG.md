@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-23
+
+### Fixed
+
+- **Every log outside a span carried the same trace id for the whole process** (behaviour change). Such a log now has none, and each span or AI call started without a parent is a trace of its own. `hub.getScope().traceId` is empty.
+- **`@logtide/sdk-node` middleware** left an incoming trace id on the client, so it stuck to later logs of other requests. It now belongs to its request only.
+- **Logs are copied when captured**: tags, user, extras, metadata and breadcrumbs changed afterwards no longer show on earlier logs. Maps and sets are written as their contents, functions and binary data are described, and a metadata field over 10 KiB (or an entry over 100 KiB) is trimmed and marked `_truncated`.
+- Exceptions are reported with language `nodejs` (was `javascript`). Stack frames keep their order, the throwing line first; only the first 100 are sent, with at most 10 causes.
+- Console capture records breadcrumbs, not logs; those breadcrumbs now also appear on logs sent through `hub`. A `console` call with a circular object or a bigint no longer throws.
+- A refused API key is warned about once, not once for logs and once for spans.
+- **A server outage could stop log delivery for good.** After the circuit breaker opened, the whole backlog went out in one request, LogTide refused more than 1000 logs with a 400, the batch was lost and the breaker opened again. Requests now carry at most 1000 logs or spans and 5 MiB, one at a time and in order.
+- **A batch refused with 400 or 413 is split** to find what the server will not take, and only that is dropped. After two batches (of 10 entries or more) in a row refused in full, the next are sent once and dropped whole until one is accepted. A rejected API key is warned about once. A log whose metadata cannot be written as JSON no longer takes its batch with it.
+- Failed span exports are now told apart by status, honouring `Retry-After`, and every export request times out after 30 seconds (`requestTimeoutMs`).
+- In runtimes that freeze or drop the I/O of a finished request (serverless, edge), a request or a retry timer that never comes back no longer holds up delivery: it is judged by the clock. `flush()` also waits for what is queued behind the request already under way.
+- **`@logtide/sdk-node`** had the same outage bug. It now sends through the transport of `@logtide/core` (a new dependency), with the same limits and defaults and no change to its API. `maxRetries: 0` and `circuitBreakerThreshold: 0` are now honoured instead of being read as the default, `circuitBreakerTrips` counts the times the breaker opened, and `close()` waits for what is still being sent.
+- **`@logtide/browser`**: a page hidden or closed with a backlog sent all of it to `sendBeacon`, which takes about 64 KiB. Now only the newest logs and spans that fit go that way and the rest stays in memory in case the page lives on; while the server is unreachable the beaconed logs are kept too. The offline buffer drops the oldest logs when full (it dropped the newest), and `getMetrics()` has `logsBeaconed`.
+
+### Changed
+
+- **An outage is carried over instead of losing what was on its way** (behaviour change). A batch that cannot be sent stays first in line. The defaults are now `maxRetries` 30 (was 3), retry delays up to 10 s, `circuitBreakerResetMs` 10000 (was 30000) and `maxBufferSize` 20000 (was 10000), with a new `maxBufferBytes` of 16 MiB. A full buffer now drops the **oldest** entries (it dropped the newest).
+- **The flush timer runs only while something is waiting.** An idle client keeps nothing open, so a script can end without `close()` once its data has gone. Calling `init` again for the same target from a reloaded module sends what the old client held and removes its hooks. Nothing random is drawn when `@logtide/core` is imported, which Cloudflare Workers refuses.
+- `flush()` and `close()` wait at most `flushTimeoutMs` (10 s), and try once even with the breaker open.
+
+### Added
+
+- **`client.getMetrics()`** in `@logtide/core`: logs and spans sent and dropped, errors, retries and circuit breaker trips.
+- New options `maxBufferBytes`, `maxBatchBytes` and `flushTimeoutMs`.
+
+- **`@logtide/ai`**, a new package that records calls to language models as spans, so LogTide shows them as conversations with their tokens.
+- **`wrapOpenAI()` and `wrapAnthropic()`** return a client that behaves like the original and records OpenAI chat completions, responses and embeddings, and Anthropic messages (stable and beta), including the clients' `parse`, `stream`, `runTools`, `toolRunner` and `thread` helpers. Streams and runners keep the conversation and parent span of the moment you called for them. Results, errors and streams reach your code as before, and nothing is added to your requests. `openai` and `@anthropic-ai/sdk` are optional peer dependencies.
+- Cached input tokens are sent as `gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_write.input_tokens`. So that calls are not counted twice, `wrapAnthropic` turns off the Anthropic client's own OpenTelemetry spans on the client it returns (`keepClientTelemetry: true` leaves them on).
+- Streams still open at `hub.close()` are exported with what they had received. `finishSpan` of `@logtide/core` takes an optional `endTime`.
+- **`startAiCall()`** records a call to any other provider, or a tool your code runs, and **`withConversation(id, fn)`** puts a conversation id on every call made inside `fn`.
+- **Content capture is off by default**: no prompts, answers, tool arguments or provider error messages leave the process unless `captureContent` is true. With it on, images and files are replaced by their type and size, and each attribute stays under 10 240 characters.
+
 ## [0.14.2] - 2026-12-20
 
 ### Added

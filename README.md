@@ -30,6 +30,7 @@
 | [`@logtide/hono`](./packages/hono) | [![npm](https://img.shields.io/npm/v/@logtide/hono?color=blue)](https://www.npmjs.com/package/@logtide/hono) | Hono middleware |
 | [`@logtide/angular`](./packages/angular) | [![npm](https://img.shields.io/npm/v/@logtide/angular?color=blue)](https://www.npmjs.com/package/@logtide/angular) | Angular ErrorHandler, HTTP Interceptor |
 | [`@logtide/elysia`](./packages/elysia) | [![npm](https://img.shields.io/npm/v/@logtide/elysia?color=blue)](https://www.npmjs.com/package/@logtide/elysia) | Elysia 1.4 plugin + Elysia 2 preview via `/next` |
+| [`@logtide/ai`](./packages/ai) | [![npm](https://img.shields.io/npm/v/@logtide/ai?color=blue)](https://www.npmjs.com/package/@logtide/ai) | Records OpenAI, Anthropic and other model calls as spans |
 | [`@logtide/browser`](./packages/browser) | [![npm](https://img.shields.io/npm/v/@logtide/browser?color=blue)](https://www.npmjs.com/package/@logtide/browser) | Browser SDK — Web Vitals, breadcrumbs, offline transport |
 | [`@logtide/cli`](./packages/cli) | [![npm](https://img.shields.io/npm/v/@logtide/cli?color=blue)](https://www.npmjs.com/package/@logtide/cli) | CLI — source maps upload and release management |
 | [`@logtide/opentelemetry`](./packages/opentelemetry) | [![npm](https://img.shields.io/npm/v/@logtide/opentelemetry?color=blue)](https://www.npmjs.com/package/@logtide/opentelemetry) | OpenTelemetry Node SDK preset that exports to LogTide |
@@ -49,6 +50,7 @@ npm install @logtide/sveltekit # SvelteKit
 npm install @logtide/hono      # Hono
 npm install @logtide/angular   # Angular
 npm install @logtide/elysia    # Elysia
+npm install @logtide/ai        # AI calls (OpenAI, Anthropic)
 npm install @logtide/opentelemetry @opentelemetry/api   # OpenTelemetry preset (Node.js)
 ```
 
@@ -104,6 +106,7 @@ npx @logtide/cli sourcemaps upload --api-url https://your-logtide-instance.com -
 ├── @logtide/hono       ← Hono middleware
 ├── @logtide/angular    ← Angular (ErrorHandler + HttpInterceptor)
 ├── @logtide/elysia     ← Elysia 1.4 plugin + Elysia 2 /next export
+├── @logtide/ai         ← AI call spans (OpenAI, Anthropic, manual)
 ├── @logtide/browser    ← Browser SDK (Web Vitals, breadcrumbs, offline)
 ├── @logtide/opentelemetry ← OpenTelemetry Node SDK preset
 ├── @logtide/cli        ← CLI (source maps upload)

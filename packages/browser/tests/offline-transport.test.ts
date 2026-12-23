@@ -133,9 +133,10 @@ describe('OfflineTransport', () => {
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     await transport.flush();
 
+    // the newest are kept
     expect(inner.logs).toHaveLength(2);
-    expect(inner.logs[0].message).toBe('one');
-    expect(inner.logs[1].message).toBe('two');
+    expect(inner.logs[0].message).toBe('two');
+    expect(inner.logs[1].message).toBe('three');
   });
 
   it('flush() flushes offline buffer and inner', async () => {
@@ -277,5 +278,86 @@ describe('OfflineTransport', () => {
     } finally {
       globalThis.addEventListener = addEventListener;
     }
+  });
+});
+
+describe('OfflineTransport: a page hidden or closed with a backlog', () => {
+  const big = (i: number) => ({ service: 's', level: 'info' as const, message: `m${i}`, time: new Date().toISOString(), metadata: { pad: 'x'.repeat(1000) } });
+
+  const setup = (backlog: number, over: Record<string, unknown> = {}, accepted = true) => {
+    const beacons: string[][] = [];
+    const sizes: number[] = [];
+    const blobs: Blob[] = [];
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      value: vi.fn((_url: string, blob: Blob) => {
+        blobs.push(blob);
+        sizes.push(blob.size);
+        return accepted;
+      }),
+    });
+    let queue = Array.from({ length: backlog }, (_, i) => big(i));
+    const counted = { beaconed: 0, dropped: 0 };
+    const inner = {
+      sendLogs: vi.fn(async () => {}),
+      flush: async () => {},
+      drainPendingLogs: () => queue.splice(0),
+      keepUnsentLogs: (logs: any[]) => void queue.push(...logs),
+      countUnload: (beaconed: number, dropped: number) => {
+        counted.beaconed += beaconed;
+        counted.dropped += dropped;
+      },
+      ...over,
+    };
+    const transport = new OfflineTransport({ inner, beaconUrl: 'https://x/api/v1/ingest' });
+    const messages = async () => {
+      for (const blob of blobs.splice(0)) beacons.push(JSON.parse(await blob.text()).logs.map((l: any) => l.message));
+      return beacons;
+    };
+    return { transport, beacons: messages, sizes, counted, queue: () => queue.map((l) => l.message) };
+  };
+  const hide = () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    globalThis.dispatchEvent(new Event('visibilitychange'));
+  };
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `m${from + i}`);
+
+  it('beacons only what fits, newest first, and keeps the rest', async () => {
+    const page = setup(500);
+    hide();
+    const [beacon, ...more] = await page.beacons();
+    expect(more).toEqual([]);
+    expect(page.sizes[0]).toBeLessThanOrEqual(61_000);
+    expect(beacon.length).toBeGreaterThan(30);
+    expect(beacon).toEqual(range(500 - beacon.length, 500));
+    expect(page.queue()).toEqual(range(0, 500 - beacon.length));
+    expect(page.counted).toEqual({ beaconed: beacon.length, dropped: 0 });
+    page.transport.destroy();
+  });
+
+  it('keeps everything when the server is down, and does not beacon the same entries twice', async () => {
+    const page = setup(500, { serverUnreachable: () => true });
+    hide();
+    hide();
+    const all = (await page.beacons()).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect(page.queue()).toEqual(range(0, 500));
+    page.transport.destroy();
+  });
+
+  it('counts what stays behind when the page is closed for good', async () => {
+    const page = setup(500);
+    globalThis.dispatchEvent(new Event('pagehide'));
+    const [beacon] = await page.beacons();
+    expect(page.counted).toEqual({ beaconed: beacon.length, dropped: 500 - beacon.length });
+    page.transport.destroy();
+  });
+
+  it('keeps what the browser refuses to take', async () => {
+    const page = setup(10, {}, false);
+    hide();
+    expect(page.queue()).toEqual(range(0, 10));
+    expect(page.counted.beaconed).toBe(0);
+    page.transport.destroy();
   });
 });

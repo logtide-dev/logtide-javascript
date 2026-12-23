@@ -12,8 +12,11 @@ export interface ScopeUser {
 
 /** Request-scoped context carrying trace_id, breadcrumbs, tags, and spans. */
 export class Scope {
+  /** Empty on a scope with no trace of its own (the hub's global scope). */
   traceId: string;
   spanId?: string;
+  /** The one scope shared by the whole process: it sees the client's own breadcrumbs. */
+  ambient?: boolean;
   /** Sampling verdict of the trace this scope belongs to; children follow it. */
   sampled?: boolean;
   /** W3C tracestate carried by the trace. */

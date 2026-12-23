@@ -21,11 +21,16 @@ import { getActiveSpanContext } from './active-span';
 import { rateTraceState, shouldSampleTrace } from './utils/sampling';
 import { BreadcrumbBuffer } from './breadcrumb-buffer';
 import { serializeError } from './utils/error-serializer';
+import { fitMetadata, snapshot } from './utils/snapshot';
 import { generateTraceId } from './utils/trace-id';
 import { detectHostname } from './utils/hostname';
 import { LogtideHttpTransport } from './transport/logtide-http';
 import { OtlpHttpTransport } from './transport/otlp-http';
 import { BatchTransport } from './transport/batch';
+import type { LogtideMetrics } from './metrics';
+
+/** Share of the browser's 64 KiB keepalive allowance given to spans on unload; logs get the rest. */
+const UNLOAD_SPAN_BYTES = 30_000;
 
 /**
  * Composite transport that sends logs via LogTide HTTP and spans via OTLP.
@@ -34,15 +39,22 @@ class DefaultTransport implements Transport {
   private logTransport: BatchTransport;
   private spanTransport: BatchTransport;
   private spanExporter: OtlpHttpTransport;
+  private beaconed = 0;
 
   constructor(options: ClientOptions) {
     const dsn = resolveDSN(options);
+    const notices = { auth: false };
 
     this.logTransport = new BatchTransport({
-      inner: new LogtideHttpTransport(dsn),
+      inner: new LogtideHttpTransport(dsn, { timeoutMs: options.requestTimeoutMs }),
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
+      maxBufferBytes: options.maxBufferBytes,
+      maxBatchBytes: options.maxBatchBytes,
+      flushTimeoutMs: options.flushTimeoutMs,
+      requestTimeoutMs: options.requestTimeoutMs,
+      notices,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -54,12 +66,18 @@ class DefaultTransport implements Transport {
       environment: options.environment,
       release: options.release,
       hostname: options.hostname ?? detectHostname(),
+      timeoutMs: options.requestTimeoutMs,
     });
     this.spanTransport = new BatchTransport({
       inner: this.spanExporter,
       batchSize: options.batchSize,
       flushInterval: options.flushInterval,
       maxBufferSize: options.maxBufferSize,
+      maxBufferBytes: options.maxBufferBytes,
+      maxBatchBytes: options.maxBatchBytes,
+      flushTimeoutMs: options.flushTimeoutMs,
+      requestTimeoutMs: options.requestTimeoutMs,
+      notices,
       maxRetries: options.maxRetries,
       retryDelayMs: options.retryDelayMs,
       circuitBreakerThreshold: options.circuitBreakerThreshold,
@@ -80,17 +98,63 @@ class DefaultTransport implements Transport {
     await Promise.all([this.logTransport.flush(), this.spanTransport.flush()]);
   }
 
+  getMetrics(): LogtideMetrics {
+    const { logs } = this.logTransport.getStats();
+    const { spans } = this.spanTransport.getStats();
+    return {
+      logsSent: logs.sent,
+      logsDropped: logs.dropped,
+      logsBeaconed: this.beaconed,
+      spansSent: spans.sent,
+      spansDropped: spans.dropped,
+      errors: logs.errors + spans.errors,
+      retries: logs.retries + spans.retries,
+      circuitBreakerTrips: logs.circuitBreakerTrips + spans.circuitBreakerTrips,
+    };
+  }
+
   drainPendingLogs(): InternalLogEntry[] {
     return this.logTransport.drainPendingLogs();
   }
 
-  /** Export the buffered spans now with `keepalive`, for a page that is going away. */
-  flushSpansOnUnload(): void {
+  keepUnsentLogs(logs: InternalLogEntry[]): void {
+    this.logTransport.keepUnsentLogs(logs);
+  }
+
+  serverUnreachable(): boolean {
+    return this.logTransport.isFailing() || this.spanTransport.isFailing();
+  }
+
+  countUnload(beaconed: number, dropped: number): void {
+    this.beaconed += beaconed;
+    this.logTransport.countDroppedLogs(dropped);
+  }
+
+  /**
+   * Export the newest buffered spans now with `keepalive`, for a page that may
+   * be going away. What does not fit, or cannot be sent, stays buffered.
+   * Returns about how many bytes of the browser's keepalive allowance it used.
+   */
+  flushSpansOnUnload(): number {
     const spans = this.spanTransport.drainPendingSpans();
-    if (spans.length === 0) return;
-    this.spanExporter.sendSpans(spans, { keepalive: true }).catch(() => {
-      // the page is going away; nobody is left to retry
-    });
+    let first = spans.length;
+    let bytes = 0;
+    while (first > 0 && spans.length - first < 1000) {
+      // an OTLP span is about this much longer than the span object
+      const size = JSON.stringify(spans[first - 1]).length * 2.5;
+      if (bytes + size > UNLOAD_SPAN_BYTES) break;
+      bytes += size;
+      first--;
+    }
+    const now = spans.slice(first);
+    if (first > 0) this.spanTransport.keepUnsentSpans(spans.slice(0, first));
+    if (now.length > 0) {
+      this.spanExporter.sendSpans(now, { keepalive: true }).catch(() => {
+        // if the page lives on, they go again the normal way
+        this.spanTransport.keepUnsentSpans(now);
+      });
+    }
+    return Math.round(bytes);
   }
 
   destroy(): void {
@@ -102,9 +166,13 @@ class DefaultTransport implements Transport {
 export class LogtideClient implements IClient {
   private options: ClientOptions;
   private transport: Transport & { destroy?: () => void };
+  /** The built-in transport, under any wrapper; absent with a custom one. */
+  private builtIn?: DefaultTransport;
   private spanManager = new SpanManager();
   private globalBreadcrumbs: BreadcrumbBuffer;
   private integrations: Integration[] = [];
+  /** Spans run by `withSpan` that are still open, per scope, and what the scope had before. */
+  private running = new WeakMap<Scope, { traceId: string; spanId?: string; open: Span[] }>();
   private _isInitialized = false;
   private readonly _hostname: string | undefined;
 
@@ -117,7 +185,7 @@ export class LogtideClient implements IClient {
     if (options.transport) {
       transport = options.transport;
     } else {
-      transport = new DefaultTransport(options);
+      transport = this.builtIn = new DefaultTransport(options);
     }
     if (options.transportWrapper) {
       transport = options.transportWrapper(transport) as Transport & { destroy?: () => void };
@@ -173,39 +241,53 @@ export class LogtideClient implements IClient {
     // breadcrumbs (it crosses framework boundaries via casts, e.g. SvelteKit's
     // `event.locals`), fall back to the global buffer that integrations write
     // to via client.addBreadcrumb().
-    const breadcrumbs =
-      typeof scope?.getBreadcrumbs === 'function' ? scope.getBreadcrumbs() : this.globalBreadcrumbs.getAll();
+    const breadcrumbs = this.breadcrumbsFor(scope);
 
     // A span from an external tracer (OpenTelemetry) that is active right now
     // is the most precise correlation target.
     const active = getActiveSpanContext();
 
+    // copied now: what the application changes later does not belong to this log
+    const copy = (value: unknown): Record<string, unknown> => {
+      const taken = snapshot(value);
+      return taken && typeof taken === 'object' ? (taken as Record<string, unknown>) : {};
+    };
     const entry: InternalLogEntry = {
       service: this.resolveService(scope),
       level: level as LogLevel,
       message,
       time: new Date().toISOString(),
       ...(this._hostname ? { hostname: this._hostname } : {}),
-      metadata: {
+      metadata: fitMetadata({
         // SDK identity stamp (spec 003 §3); caller-provided `sdk` wins
         sdk: { name: SDK_NAME, version: SDK_VERSION },
         // End user of the scope (spec 003 §6); a `user` the caller passes wins
-        ...(scope?.user ? { user: scope.user } : {}),
+        ...(scope?.user ? { user: copy(scope.user) } : {}),
         // Servers up to 1.9.1 strip the top-level `hostname` from the ingest body and
         // only keep `metadata.hostname`; a `hostname` the caller passes wins
         ...(this._hostname ? { hostname: this._hostname } : {}),
-        ...metadata,
+        ...copy(metadata),
         ...(this.options.environment ? { environment: this.options.environment } : {}),
         ...(this.options.release ? { release: this.options.release } : {}),
-        ...(scope ? { tags: scope.tags, ...scope.extras } : {}),
-        ...(breadcrumbs.length > 0 ? { breadcrumbs } : {}),
-      },
-      trace_id: active?.traceId ?? scope?.traceId,
+        ...(scope ? { tags: copy(scope.tags), ...copy(scope.extras) } : {}),
+        ...(breadcrumbs.length > 0 ? { breadcrumbs: snapshot(breadcrumbs) } : {}),
+      }),
+      // outside any span there is no trace: none is made up
+      trace_id: active?.traceId ?? (scope?.traceId || undefined),
       span_id: active?.spanId ?? scope?.spanId,
       session_id: scope?.sessionId,
     };
 
     this.transport.sendLogs([entry]);
+  }
+
+  private breadcrumbsFor(scope?: Scope): Breadcrumb[] {
+    const own = typeof scope?.getBreadcrumbs === 'function' ? scope.getBreadcrumbs() : undefined;
+    if (!own) return this.globalBreadcrumbs.getAll();
+    if (!scope!.ambient) return own;
+    // integrations (console) write to the client; `hub.addBreadcrumb` writes to both
+    const all = new Set([...this.globalBreadcrumbs.getAll(), ...own]);
+    return [...all].sort((a, b) => a.timestamp - b.timestamp).slice(-(this.options.maxBreadcrumbs ?? 100));
   }
 
   captureError(
@@ -318,7 +400,7 @@ export class LogtideClient implements IClient {
   ): Span {
     return this.startSpan({
       name,
-      traceId: scope.traceId,
+      traceId: scope.traceId || undefined,
       parentSpanId: scope.spanId,
       attributes,
       kind: options?.kind,
@@ -347,12 +429,20 @@ export class LogtideClient implements IClient {
     fn: (span: Span) => T,
     options?: { attributes?: SpanAttributes; kind?: SpanKind; links?: SpanLink[] },
   ): T {
-    const previous = scope.spanId;
+    let state = this.running.get(scope);
+    if (!state) this.running.set(scope, (state = { traceId: scope.traceId, spanId: scope.spanId, open: [] }));
     const span = this.startChildSpan(name, scope, options?.attributes, options);
+    state.open.push(span);
+    scope.traceId = span.traceId;
     scope.spanId = span.spanId;
 
     const done = (error?: unknown, failed = false): void => {
-      scope.spanId = previous;
+      // spans on a shared scope can end in any order: back to what is still open
+      state.open.splice(state.open.indexOf(span), 1);
+      const current = state.open[state.open.length - 1];
+      scope.traceId = current?.traceId ?? state.traceId;
+      scope.spanId = current?.spanId ?? state.spanId;
+      if (!current) this.running.delete(scope);
       if (failed) this.finishSpan(span.spanId, 'error', { exception: error });
       else this.finishSpan(span.spanId, 'ok');
     };
@@ -403,15 +493,53 @@ export class LogtideClient implements IClient {
 
   // ─── Lifecycle ────────────────────────────────────────
 
+  /**
+   * What has been delivered and lost since the start. All zeros with a custom
+   * `transport`, which keeps its own count.
+   */
+  getMetrics(): LogtideMetrics {
+    return (
+      this.builtIn?.getMetrics() ?? {
+        logsSent: 0,
+        logsDropped: 0,
+        logsBeaconed: 0,
+        spansSent: 0,
+        spansDropped: 0,
+        errors: 0,
+        retries: 0,
+        circuitBreakerTrips: 0,
+      }
+    );
+  }
+
   async flush(): Promise<void> {
     await this.transport.flush();
   }
 
-  async close(): Promise<void> {
+  private removeIntegrations(): void {
     for (const integration of this.integrations) {
       integration.teardown?.();
     }
     this.integrations = [];
+  }
+
+  /**
+   * A newer client for the same target has taken this one's place (hot reload):
+   * remove the hooks and send what is waiting. It is not destroyed, because
+   * another bundled copy of the SDK may still be logging through it; idle, it
+   * holds no timer.
+   */
+  retire(): void {
+    try {
+      this.removeIntegrations();
+      this.flush().catch(() => {});
+    } catch {
+      // the new client must start whatever happens to the old one
+    }
+  }
+
+  async close(): Promise<void> {
+    this.removeIntegrations();
     await this.flush();
     if ('destroy' in this.transport && typeof this.transport.destroy === 'function') {
       this.transport.destroy();

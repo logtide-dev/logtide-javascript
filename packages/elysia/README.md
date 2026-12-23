@@ -167,6 +167,21 @@ Outgoing responses include a `traceparent` header with the span's context.
 
 ---
 
+## Serverless and edge platforms
+
+Logs and spans are sent in the background, every few seconds. A function that is frozen or stopped as soon as it has answered can lose what is still waiting, and this package does not flush at the end of a request by itself yet. Do it yourself:
+
+```typescript
+import { waitUntil } from 'cloudflare:workers'; // on Vercel: from '@vercel/functions'
+import { hub } from '@logtide/core';
+
+app.onAfterResponse(() => waitUntil(hub.flush()));
+```
+
+`hub` comes from `@logtide/core`: add it to your dependencies if your package manager does not expose it.
+
+---
+
 ## Exports
 
 ```typescript
